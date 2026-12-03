@@ -114,8 +114,9 @@ jobs:
           set -euo pipefail
           IMG="${{ steps.pick.outputs.tag }}"
           docker pull "$IMG"
-          docker run -d --name smoke -p 8045:8045 \
-            -e API_KEY=smoke-key -e ABV_BIND_LOCAL_ONLY=true "$IMG"
+          # 注意：不能设置 ABV_BIND_LOCAL_ONLY=true —— 那会让 listener 绑到容器内
+          # 127.0.0.1，而 -p 转发到容器 eth0，宿主侧会 Connection reset by peer。
+          docker run -d --name smoke -p 8045:8045 -e API_KEY=smoke-key "$IMG"
           for i in $(seq 1 30); do
             if curl -fsS --max-time 3 http://127.0.0.1:8045/health; then
               echo "health ok"; exit 0
@@ -123,6 +124,8 @@ jobs:
             sleep 2
           done
           echo "::error::/health 未在 60s 内就绪"
+          echo "--- 容器监听端口 ---"
+          docker exec smoke sh -c 'ls -l /proc/1/exe; cat /proc/net/tcp 2>/dev/null | head' || true
           docker logs --tail=80 smoke
           exit 1
 
