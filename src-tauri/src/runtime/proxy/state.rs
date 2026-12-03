@@ -34,17 +34,24 @@ pub struct AdminServerInstance {
 }
 
 impl AdminServerInstance {
-    /// 优雅停止管理服务器并等待监听任务退出释放端口
-    pub async fn stop(mut self) {
-        self.axum_server.stop();
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(1000),
-            &mut self.server_handle,
-        )
-        .await;
-        if !self.server_handle.is_finished() {
-            self.server_handle.abort();
+    async fn finish_stop(self) {
+        let mut handle = self.server_handle;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1000), &mut handle).await;
+        if !handle.is_finished() {
+            handle.abort();
         }
+    }
+
+    /// 优雅停止管理服务器并等待监听任务退出释放端口
+    pub async fn stop(self) {
+        self.axum_server.stop();
+        self.finish_stop().await;
+    }
+
+    /// 仅停止监听任务并等待端口释放，保留共享的全局代理池健康检查循环
+    pub async fn stop_listener_only(self) {
+        self.axum_server.stop_listener_only();
+        self.finish_stop().await;
     }
 }
 
@@ -158,13 +165,12 @@ impl ProxyServiceState {
         }
     }
 
-    /// 停止管理服务器并清空全部实例（进程退出前调用）
+    /// 停止管理服务器并清空全部实例（进程退出前调用）。
+    ///
+    /// 对齐 upstream `shutdown_headless_service`：**不修改任何持久化配置**
+    /// （保留 auto_start 等），仅中止后台任务、释放监听端口。
     pub async fn shutdown(&self) {
-        self.stop_proxy().await;
-        let admin = self.admin_server.write().await.take();
-        if let Some(admin) = admin {
-            admin.stop().await;
-        }
+        shutdown_headless(self).await;
         self.monitor.write().await.take();
     }
 
@@ -190,6 +196,22 @@ impl ProxyServiceState {
 impl Default for ProxyServiceState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 关停反代与管理服务，且不修改任何持久化配置（用于收到终止信号时）。
+pub async fn shutdown_headless(state: &ProxyServiceState) {
+    let instance = state.instance.write().await.take();
+    if let Some(instance) = instance {
+        instance.token_manager.abort_background_tasks().await;
+        instance.axum_server.set_running(false).await;
+    }
+
+    let admin = state.admin_server.write().await.take();
+    if let Some(admin) = admin {
+        admin.axum_server.token_manager.abort_background_tasks().await;
+        admin.axum_server.set_running(false).await;
+        admin.stop().await;
     }
 }
 

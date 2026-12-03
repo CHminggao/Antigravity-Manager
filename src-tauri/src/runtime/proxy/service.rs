@@ -19,18 +19,48 @@ impl Drop for StartingGuard {
 }
 
 /// 取得（必要时创建）全局监控器
-async fn ensure_monitor(state: &ProxyServiceState, integration: &SystemManager) -> Arc<ProxyMonitor> {
+async fn ensure_monitor(state: &ProxyServiceState) -> Arc<ProxyMonitor> {
     let mut monitor_lock = state.monitor.write().await;
     if monitor_lock.is_none() {
         let monitor = Arc::new(ProxyMonitor::new(1000));
         crate::proxy::monitor::register_global_monitor(&monitor);
         *monitor_lock = Some(monitor);
     }
-    let monitor = monitor_lock.as_ref().unwrap().clone();
-    drop(monitor_lock);
-    // Desktop 的日志事件由 events 抽象层转发，这里只需保证接收端已就绪
-    let _ = integration;
-    monitor
+    monitor_lock.as_ref().unwrap().clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_admin_axum_server(
+    host: String,
+    port: u16,
+    token_manager: Arc<TokenManager>,
+    config: &ProxyConfig,
+    monitor: Arc<ProxyMonitor>,
+    integration: SystemManager,
+    cloudflared_state: Arc<crate::runtime::cloudflared::CloudflaredState>,
+    proxy_pool: crate::proxy::config::ProxyPoolConfig,
+) -> Result<(crate::proxy::AxumServer, tokio::task::JoinHandle<()>), String> {
+    crate::proxy::AxumServer::start(
+        host,
+        port,
+        token_manager,
+        config.custom_mapping.clone(),
+        config.request_timeout,
+        config.upstream_proxy.clone(),
+        config.user_agent_override.clone(),
+        crate::proxy::ProxySecurityConfig::from_proxy_config(config),
+        monitor,
+        config.experimental.clone(),
+        config.debug_logging.clone(),
+        integration,
+        cloudflared_state,
+        proxy_pool,
+        config.only_raw_quota_models,
+        config.image_scheduler.clone(),
+        config.text_scheduler,
+    )
+    .await
+    .map_err(|e| format!("启动管理服务器失败: {}", e))
 }
 
 /// 内部启动反代服务逻辑（Desktop / Headless 共用）
@@ -61,11 +91,13 @@ pub async fn internal_start_proxy_service(
     let _starting_guard = StartingGuard(state.starting.clone());
 
     // Ensure monitor exists
-    let monitor = ensure_monitor(state, &integration).await;
-    monitor.set_enabled(config.enable_logging);
-    monitor.set_capture_health_logs(config.capture_health_logs);
+    {
+        let monitor = ensure_monitor(state).await;
+        monitor.set_enabled(config.enable_logging);
+        monitor.set_capture_health_logs(config.capture_health_logs);
+    }
 
-    // 檢查並啟動管理服務器（如果尚未運行）
+    // 檢查並啟動管理服務器（如果尚未運行 / 监听地址变化则重绑）
     ensure_admin_server(
         config.clone(),
         state,
@@ -79,7 +111,7 @@ pub async fn internal_start_proxy_service(
         let admin_lock = state.admin_server.read().await;
         admin_lock
             .as_ref()
-            .unwrap()
+            .expect("admin server must exist after ensure_admin_server")
             .axum_server
             .token_manager
             .clone()
@@ -94,6 +126,9 @@ pub async fn internal_start_proxy_service(
     // [NEW] 加载熔断配置 (从主配置加载)
     let app_config = crate::modules::config::load_app_config()
         .unwrap_or_else(|_| crate::models::AppConfig::new());
+    token_manager.set_silent_mode(crate::modules::config::is_silent_mode_effective(
+        &app_config,
+    ));
     token_manager
         .update_circuit_breaker_config(app_config.circuit_breaker)
         .await;
@@ -105,6 +140,11 @@ pub async fn internal_start_proxy_service(
             .await;
         tracing::info!("🔒 [FIX #820] Fixed account mode restored: {}", account_id);
     }
+
+    // 🆕 [FIX #4004] 恢复模型账号绑定设置
+    token_manager
+        .update_model_bindings(config.model_bindings.clone())
+        .await;
 
     // 3. 加載賬號（即使当前 0 个启用账号也完成反代状态与实例初始化，
     // 避免后续在管理界面启用/刷新账号时陷入 instance=None 的分裂状态）
@@ -124,8 +164,7 @@ pub async fn internal_start_proxy_service(
         .axum_server
         .clone();
 
-    // 创建服务实例（逻辑启动）。不再保存假的 server_handle：
-    // 监听任务的真实句柄已由 AdminServerInstance 持有（见 ensure_admin_server）。
+    // 创建服务实例（逻辑启动）。监听任务句柄由 AdminServerInstance 持有。
     let instance = ProxyServiceInstance {
         config: config.clone(),
         token_manager: token_manager.clone(),
@@ -145,7 +184,7 @@ pub async fn internal_start_proxy_service(
     })
 }
 
-/// 确保管理服务器正在运行
+/// 确保管理服务器正在运行；监听端口/地址变化时按上游策略重绑。
 pub async fn ensure_admin_server(
     config: ProxyConfig,
     state: &ProxyServiceState,
@@ -153,9 +192,48 @@ pub async fn ensure_admin_server(
     cloudflared_state: Arc<crate::runtime::cloudflared::CloudflaredState>,
 ) -> Result<(), String> {
     let mut admin_lock = state.admin_server.write().await;
-    if admin_lock.is_some() {
-        return Ok(());
+    let desired_host = config.get_bind_address().to_string();
+
+    enum RebindMode {
+        Fresh,
+        DifferentPort {
+            tm: Arc<TokenManager>,
+            prev_pool_cfg: crate::proxy::config::ProxyPoolConfig,
+        },
+        SamePortDifferentHost {
+            old_host: String,
+            old_port: u16,
+            prev_pool_cfg: crate::proxy::config::ProxyPoolConfig,
+        },
     }
+
+    let rebind_mode = if let Some(existing) = admin_lock.as_ref() {
+        if existing.axum_server.port == config.port && existing.axum_server.host == desired_host {
+            return Ok(());
+        }
+        tracing::info!(
+            "Admin server listener config changed ({}:{} -> {}:{}), rebinding...",
+            existing.axum_server.host,
+            existing.axum_server.port,
+            desired_host,
+            config.port
+        );
+        let prev_pool_cfg = existing.axum_server.proxy_pool_state.read().await.clone();
+        if existing.axum_server.port != config.port {
+            RebindMode::DifferentPort {
+                tm: existing.axum_server.token_manager.clone(),
+                prev_pool_cfg,
+            }
+        } else {
+            RebindMode::SamePortDifferentHost {
+                old_host: existing.axum_server.host.clone(),
+                old_port: existing.axum_server.port,
+                prev_pool_cfg,
+            }
+        }
+    } else {
+        RebindMode::Fresh
+    };
 
     crate::proxy::config::update_global_audit_config(
         config.experimental.payload_storage_mode.clone(),
@@ -165,39 +243,123 @@ pub async fn ensure_admin_server(
         Some(config.experimental.thinking_max_memory_turns),
         Some(config.experimental.enable_global_compaction_strip),
     );
+    crate::proxy::config::set_request_type_mode(&config.experimental.request_type_mode);
 
-    // Ensure monitor exists
-    let monitor = ensure_monitor(state, &integration).await;
+    let monitor = ensure_monitor(state).await;
 
-    // 默认空 TokenManager 用于管理界面
-    let app_data_dir = crate::modules::account::get_data_dir()?;
-    let token_manager = Arc::new(TokenManager::new(app_data_dir));
-    token_manager.set_qos_auto_jail(config.qos_auto_jail);
-    // [NEW] 加载账号数据，否则管理界面统计为 0
-    let _ = token_manager.load_accounts().await;
+    let (axum_server, server_handle) = match rebind_mode {
+        RebindMode::Fresh => {
+            let app_data_dir = crate::modules::account::get_data_dir()?;
+            let tm = Arc::new(TokenManager::new(app_data_dir));
+            tm.set_qos_auto_jail(config.qos_auto_jail);
+            tm.set_silent_mode(crate::modules::config::is_silent_mode_enabled());
+            let _ = tm.load_accounts().await;
+            if let Some(ref account_id) = config.preferred_account_id {
+                let trimmed = account_id.trim();
+                if !trimmed.is_empty() {
+                    tm.set_preferred_account(Some(trimmed.to_string())).await;
+                }
+            }
+            start_admin_axum_server(
+                desired_host,
+                config.port,
+                tm,
+                &config,
+                monitor,
+                integration,
+                cloudflared_state,
+                config.proxy_pool.clone(),
+            )
+            .await?
+        }
+        RebindMode::DifferentPort { tm, prev_pool_cfg } => {
+            tm.set_qos_auto_jail(config.qos_auto_jail);
+            if let Some(ref account_id) = config.preferred_account_id {
+                let trimmed = account_id.trim();
+                if !trimmed.is_empty() {
+                    tm.set_preferred_account(Some(trimmed.to_string())).await;
+                }
+            }
+            // 先在新端口启动；失败时旧实例仍留在 admin_lock 中
+            match start_admin_axum_server(
+                desired_host,
+                config.port,
+                tm,
+                &config,
+                monitor,
+                integration,
+                cloudflared_state,
+                config.proxy_pool.clone(),
+            )
+            .await
+            {
+                Ok(started) => {
+                    if let Some(old) = admin_lock.take() {
+                        old.stop_listener_only().await;
+                    }
+                    started
+                }
+                Err(e) => {
+                    let pool =
+                        crate::proxy::proxy_pool::init_or_update_global_proxy_pool(prev_pool_cfg)
+                            .await;
+                    pool.start_health_check_loop();
+                    return Err(e);
+                }
+            }
+        }
+        RebindMode::SamePortDifferentHost {
+            old_host,
+            old_port,
+            prev_pool_cfg,
+        } => {
+            let old = admin_lock.take().expect("admin_lock checked Some");
+            let tm = old.axum_server.token_manager.clone();
+            tm.set_qos_auto_jail(config.qos_auto_jail);
+            if let Some(ref account_id) = config.preferred_account_id {
+                let trimmed = account_id.trim();
+                if !trimmed.is_empty() {
+                    tm.set_preferred_account(Some(trimmed.to_string())).await;
+                }
+            }
+            old.stop().await;
 
-    let (axum_server, server_handle) = match crate::proxy::AxumServer::start(
-        config.get_bind_address().to_string(),
-        config.port,
-        token_manager,
-        config.custom_mapping.clone(),
-        config.request_timeout,
-        config.upstream_proxy.clone(),
-        config.user_agent_override.clone(),
-        crate::proxy::ProxySecurityConfig::from_proxy_config(&config),
-        monitor,
-        config.experimental.clone(),
-        config.debug_logging.clone(),
-        integration.clone(),
-        cloudflared_state,
-        config.proxy_pool.clone(),
-        config.only_raw_quota_models,
-        config.image_scheduler.clone(),
-    )
-    .await
-    {
-        Ok((server, handle)) => (server, handle),
-        Err(e) => return Err(format!("启动管理服务器失败: {}", e)),
+            match start_admin_axum_server(
+                desired_host,
+                config.port,
+                tm.clone(),
+                &config,
+                monitor.clone(),
+                integration.clone(),
+                cloudflared_state.clone(),
+                config.proxy_pool.clone(),
+            )
+            .await
+            {
+                Ok(started) => started,
+                Err(e) => {
+                    // 回滚到原监听地址，保证 WebUI 与健康检查循环存活
+                    if let Ok((rb_server, rb_handle)) = start_admin_axum_server(
+                        old_host,
+                        old_port,
+                        tm,
+                        &config,
+                        monitor,
+                        integration,
+                        cloudflared_state,
+                        prev_pool_cfg,
+                    )
+                    .await
+                    {
+                        *admin_lock = Some(AdminServerInstance {
+                            axum_server: rb_server,
+                            server_handle: rb_handle,
+                        });
+                    }
+                    return Err(e);
+                }
+            }
+        }
     };
 
     *admin_lock = Some(AdminServerInstance {
@@ -205,9 +367,8 @@ pub async fn ensure_admin_server(
         server_handle,
     });
 
-    // [NEW] 初始化全局 Thinking Budget 配置
+    // 全局运行期配置同步
     crate::proxy::update_thinking_budget_config(config.thinking_budget.clone());
-    // [NEW] 初始化全局系统提示词配置
     crate::proxy::update_global_system_prompt_config(config.global_system_prompt.clone());
     crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::update_prompt_rewrite_config(
         &config.prompt_rewrite,
@@ -215,7 +376,6 @@ pub async fn ensure_admin_server(
     crate::proxy::pipeline::rotation::set_request_429_grace_ms(
         config.scheduling.resolve_request_429_grace_ms(),
     );
-    // [NEW] 初始化全局图像思维模式配置
     crate::proxy::update_image_thinking_mode(config.image_thinking_mode.clone());
     crate::proxy::update_multimodal_config(config.multimodal.clone());
     crate::proxy::update_stream_timeout_config(config.stream_timeouts.clone());
@@ -228,6 +388,7 @@ pub async fn ensure_admin_server(
         Some(config.experimental.thinking_max_memory_turns),
         Some(config.experimental.enable_global_compaction_strip),
     );
+    crate::proxy::config::set_request_type_mode(&config.experimental.request_type_mode);
 
     Ok(())
 }

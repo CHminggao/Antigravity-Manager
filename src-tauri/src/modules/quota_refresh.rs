@@ -22,8 +22,9 @@ pub async fn refresh_all_quotas_internal(
         let _ = tm.reload_all_accounts().await;
     }
 
-    // 发送全局刷新事件给 UI（Headless 下静默丢弃）
+    // 发送全局刷新事件给 UI（Headless 下静默丢弃），并刷新托盘配额状态栏 (Fixes #4048)
     crate::runtime::events::emit_empty("accounts://refreshed");
+    integration.update_tray();
 
     // 经典款配额耗尽自动热切换检查与执行
     let _ = crate::modules::auto_switch::check_and_auto_switch_classic(proxy_state, integration)

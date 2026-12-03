@@ -150,10 +150,12 @@ pub fn get_effective_first_byte_timeouts() -> FirstByteTimeouts {
 pub async fn detect_remote_hub_fingerprint(
     custom_version: Option<String>,
     custom_cl: Option<String>,
+    hub_platform: Option<String>,
 ) -> crate::modules::hub_version::HubFingerprint {
     crate::modules::hub_version::detect_and_update_hub_fingerprint_with(
         custom_version.as_deref(),
         custom_cl.as_deref(),
+        hub_platform.as_deref(),
         true,
     )
     .await
@@ -165,13 +167,17 @@ pub fn get_hub_fingerprint() -> Result<crate::modules::hub_version::HubFingerpri
 
 /// 检查官方 Hub 是否发布了比当前校准基线更新的版本。
 pub async fn check_hub_update() -> HubUpdateStatus {
-    let current = crate::constants::OFFICIAL_HUB_VERSION.to_string();
-    let latest = crate::modules::hub_version::fetch_remote_hub_release()
-        .await
-        .map(|release| release.version);
-    let update_available = latest
-        .as_deref()
-        .map_or(false, crate::modules::hub_version::is_update_available);
+    let current = crate::modules::hub_version::get_current_hub_fingerprint().version;
+    let latest = if crate::modules::hub_version::current_hub_platform() == "linux" {
+        crate::modules::hub_version::fetch_latest_linux_hub_version(false).await
+    } else {
+        crate::modules::hub_version::fetch_remote_hub_release()
+            .await
+            .map(|release| release.version)
+    };
+    let update_available = latest.as_deref().is_some_and(|latest_version| {
+        crate::constants::compare_semver(latest_version, &current) == std::cmp::Ordering::Greater
+    });
 
     HubUpdateStatus {
         current,

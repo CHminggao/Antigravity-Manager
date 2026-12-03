@@ -3,33 +3,30 @@
 use crate::runtime::proxy::ProxyServiceState;
 use std::sync::Arc;
 
-/// 等待 SIGINT / SIGTERM（Windows 仅 Ctrl-C）。
-pub async fn wait_for_shutdown_signal() {
+/// 等待 SIGINT / SIGTERM（Windows 仅 Ctrl-C），返回触发的信号名。
+pub async fn wait_for_shutdown_signal() -> &'static str {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = signal(SignalKind::terminate()).ok();
-        let mut sigint = signal(SignalKind::interrupt()).ok();
-        tokio::select! {
-            _ = async {
-                if let Some(ref mut s) = sigterm {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {},
-            _ = async {
-                if let Some(ref mut s) = sigint {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {},
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => tokio::select! {
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+                _ = sigterm.recv() => "SIGTERM",
+            },
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to install SIGTERM handler ({}); falling back to SIGINT only",
+                    err
+                );
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
         }
     }
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
     }
 }
 

@@ -5,17 +5,44 @@
 
 use crate::modules;
 
+/// 规范化并校验标签串（逗号分隔，去重，单标签 <=15 字，最多 8 个）。
+pub(crate) fn normalize_and_validate_account_label(
+    raw_label: &str,
+) -> Result<Option<String>, String> {
+    let mut tags: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for segment in raw_label.split([',', '，']) {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 15 {
+            return Err("单个标签长度不能超过15个字符".to_string());
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            tags.push(trimmed.to_string());
+        }
+    }
+
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    if tags.len() > 8 {
+        return Err("最多只能添加 8 个标签".to_string());
+    }
+    Ok(Some(tags.join(",")))
+}
+
 /// 更新账号自定义标签（前端展示名）。
 pub fn update_account_label(account_id: &str, label: &str) -> Result<(), String> {
-    // 验证标签长度（按字符数计算，支持中文）
-    if label.chars().count() > 15 {
-        return Err("标签长度不能超过15个字符".to_string());
-    }
+    let normalized = normalize_and_validate_account_label(label)?;
 
     modules::logger::log_info(&format!(
         "更新账号标签: {} -> {:?}",
         account_id,
-        if label.is_empty() { "无" } else { label }
+        normalized.as_deref().unwrap_or("无")
     ));
 
     // 1. 读取账号文件
@@ -35,10 +62,13 @@ pub fn update_account_label(account_id: &str, label: &str) -> Result<(), String>
         serde_json::from_str(&content).map_err(|e| format!("解析账号文件失败: {}", e))?;
 
     // 2. 更新 custom_label 字段
-    if label.is_empty() {
-        account_json["custom_label"] = serde_json::Value::Null;
-    } else {
-        account_json["custom_label"] = serde_json::Value::String(label.to_string());
+    match &normalized {
+        None => {
+            account_json["custom_label"] = serde_json::Value::Null;
+        }
+        Some(val) => {
+            account_json["custom_label"] = serde_json::Value::String(val.clone());
+        }
     }
 
     // 3. 保存到磁盘
@@ -49,11 +79,7 @@ pub fn update_account_label(account_id: &str, label: &str) -> Result<(), String>
     modules::logger::log_info(&format!(
         "账号标签已更新: {} ({})",
         account_id,
-        if label.is_empty() {
-            "已清除".to_string()
-        } else {
-            label.to_string()
-        }
+        normalized.unwrap_or_else(|| "已清除".to_string())
     ));
 
     Ok(())

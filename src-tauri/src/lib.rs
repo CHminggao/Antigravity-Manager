@@ -333,6 +333,9 @@ fn greet(name: &str) -> String {
 #[cfg(not(target_os = "android"))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Tune Linux glibc allocator before spawning Tokio worker threads (Issue #4054)
+    modules::memory_stats::configure_process_allocator();
+
     // Record main thread ID on Linux for display disconnection guard
     #[cfg(target_os = "linux")]
     linux_display_guard::record_main_thread_id();
@@ -343,6 +346,12 @@ pub fn run() {
 
     // Check for headless mode
     let args: Vec<String> = std::env::args().collect();
+    if args
+        .iter()
+        .any(|arg| arg.eq_ignore_ascii_case("--silent-mode"))
+    {
+        modules::config::set_cli_silent_mode_override(true);
+    }
 
     // Check for CLI subcommands (switch, list, current, etc.)
     if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -421,19 +430,13 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // Fixes #3993: Windows 下该回调跑在 UI 线程，且可能仍持有 PluginStore 锁；
-            // 经工作线程再投递到主线程，等当前回调返回后再重建窗口。
-            #[cfg(target_os = "windows")]
-            {
-                let app_handle = app.clone();
-                modules::lightweight::defer_on_main_thread(app, move || {
-                    let _ = modules::lightweight::exit_lightweight_mode(&app_handle);
-                });
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = modules::lightweight::exit_lightweight_mode(app);
-            }
+            // 统一经工作线程异步投递到主线程，回调立即返回：
+            // - Linux/macOS：避免在 zbus/Tokio 非主线程同步建窗触发 window-state 死锁并阻塞单实例 IPC；
+            // - Windows：保留 #3993 语义，避免在 WM_COPYDATA UI 回调内联重入。
+            let app_handle = app.clone();
+            modules::lightweight::defer_on_main_thread(app, move || {
+                let _ = modules::lightweight::exit_lightweight_mode(&app_handle);
+            });
         }))
         .manage(crate::runtime::proxy::state::ProxyServiceState::new())
         .manage(crate::runtime::cloudflared::CloudflaredState::new())
@@ -464,19 +467,23 @@ pub fn run() {
 
             // Fixes #3993: 已对 main 设置 skip_initial_state，启动窗口的位置/尺寸恢复改在窗口
             // 构建完成后的 setup 中执行，不再嵌套于构建期间（持有 Tauri 内部 RwLock）。
+            // Fixes #3985: 初始恢复后执行多显示器边界自愈，杜绝副屏坐标漂移或出界。
             #[cfg(not(target_os = "android"))]
             if let Some(window) = app.get_webview_window("main") {
                 use tauri_plugin_window_state::{StateFlags, WindowExt};
                 let flags = StateFlags::all().difference(StateFlags::VISIBLE);
                 #[cfg(target_os = "windows")]
                 {
+                    let window_clone = window.clone();
                     modules::lightweight::defer_on_main_thread(app.handle(), move || {
-                        let _ = window.restore_state(flags);
+                        let _ = window_clone.restore_state(flags);
+                        modules::lightweight::ensure_window_on_visible_screen(&window_clone);
                     });
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
                     let _ = window.restore_state(flags);
+                    modules::lightweight::ensure_window_on_visible_screen(&window);
                 }
             }
 
@@ -505,6 +512,7 @@ pub fn run() {
                     crate::modules::hub_version::update_hub_fingerprint(
                         config.proxy.hub_version.as_deref(),
                         config.proxy.hub_cl.as_deref(),
+                        config.proxy.hub_platform.as_deref(),
                     );
                     let state = handle.state::<crate::runtime::proxy::state::ProxyServiceState>();
                     let cf_state = handle.state::<crate::runtime::cloudflared::CloudflaredState>();
@@ -646,6 +654,13 @@ pub fn run() {
                         if is_lightweight {
                             let _ = modules::lightweight::enter_lightweight_mode(window.app_handle());
                         } else {
+                            #[cfg(not(target_os = "android"))]
+                            {
+                                use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+                                let _ = window.app_handle().save_window_state(
+                                    StateFlags::all().difference(StateFlags::VISIBLE),
+                                );
+                            }
                             let _ = window.hide();
                             #[cfg(target_os = "macos")]
                             {
@@ -793,12 +808,10 @@ pub fn run() {
             commands::warm_up_all_accounts,
             commands::warm_up_account,
             commands::update_account_label,
+            commands::update_account_model_access,
             commands::update_account_priority,
             commands::update_account_project_id,
             commands::auto_fetch_account_project_id,
-            // HTTP API settings commands
-            commands::get_http_api_settings,
-            commands::save_http_api_settings,
             // Token 统计命令
             commands::get_token_stats_minute,
             commands::get_token_stats_hourly,

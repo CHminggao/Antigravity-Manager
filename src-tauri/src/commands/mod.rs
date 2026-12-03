@@ -157,12 +157,20 @@ pub async fn add_account(
     app: tauri::AppHandle,
     _email: String,
     refresh_token: String,
+    proxy_id: Option<String>,
+    strict_proxy: Option<bool>,
 ) -> Result<Account, String> {
     let service = modules::account_service::AccountService::new(
         crate::modules::integration::SystemManager::Desktop(app.clone()),
     );
 
-    let account = service.add_account(&refresh_token).await?;
+    let proxy_options = crate::proxy::proxy_pool::AddAccountProxyOptions {
+        proxy_id,
+        strict_proxy: strict_proxy.unwrap_or(false),
+    };
+    let account = service
+        .add_account_with_options(&refresh_token, proxy_options)
+        .await?;
 
     // 配额刷新（含封号探针）已由 AccountService 内部统一走 fetch_quota_with_retry，
     // 这里只同步托盘与反代账号池，避免重复探针/重复拉取配额。
@@ -280,6 +288,8 @@ pub async fn switch_account(
         .switch_account(&account_id, target_ide.as_deref())
         .await?;
 
+    // 清除 MiniView 临时选中的托盘账号，让状态栏跟随最新切换的活动账号 (Fixes #4048)
+    crate::modules::tray::set_tray_selected_account_id(None);
     // 同步托盘
     crate::runtime::events::emit_empty("tray://refresh")(&app);
 
@@ -327,6 +337,30 @@ pub async fn export_accounts(account_ids: Vec<String>) -> Result<AccountExportRe
     tokio::task::spawn_blocking(move || modules::account::export_accounts_by_ids(&account_ids))
         .await
         .unwrap_or_else(|_| Err("Task panicked".to_string()))
+}
+
+/// 内部辅助功能：在添加或导入账号后自动刷新一次额度
+#[cfg(feature = "desktop")]
+async fn internal_refresh_account_quota(
+    app: &tauri::AppHandle,
+    account: &mut Account,
+) -> Result<QuotaData, String> {
+    modules::logger::log_info(&format!("自动触发刷新配额: {}", account.email));
+
+    // 使用带重试的查询 (Shared logic)
+    match modules::account::fetch_quota_with_retry(account).await {
+        Ok(quota) => {
+            // 更新账号配额
+            let _ = modules::update_account_quota(&account.id, quota.clone());
+            // 更新托盘菜单
+            crate::modules::tray::update_tray_menus(app);
+            Ok(quota)
+        }
+        Err(e) => {
+            modules::logger::log_warn(&format!("自动刷新配额失败 ({}): {}", account.email, e));
+            Err(e.to_string())
+        }
+    }
 }
 
 /// 查询账号配额（Tauri 适配：解包 State 后调用共享业务）
@@ -478,7 +512,8 @@ pub async fn save_config(
     app: tauri::AppHandle,
     proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     mut config: AppConfig,
-) -> Result<(), String> {
+) -> Result<AppConfig, String> {
+    let _publication = modules::config::lock_config_publication().await?;
     // 确保保存的 User-Agent 满足最低版本要求 (>= 4.3.0) 避免上游拒绝
     if let Some(ref ua) = config.proxy.user_agent_override {
         config.proxy.user_agent_override = Some(crate::constants::sanitize_egress_user_agent(ua));
@@ -487,7 +522,7 @@ pub async fn save_config(
         config.proxy.saved_user_agent = Some(crate::constants::sanitize_egress_user_agent(ua));
     }
 
-    modules::save_app_config(&config)?;
+    let config = modules::config::save_generic_app_config(config)?;
 
     crate::modules::logger::set_internal_error_log_budget_bytes(
         config.proxy.internal_error_log_retention.budget_bytes(),
@@ -515,11 +550,15 @@ pub async fn save_config(
     crate::modules::hub_version::update_hub_fingerprint(
         config.proxy.hub_version.as_deref(),
         config.proxy.hub_cl.as_deref(),
+        config.proxy.hub_platform.as_deref(),
     );
     crate::proxy::update_thinking_budget_config(config.proxy.thinking_budget.clone());
     crate::proxy::update_global_system_prompt_config(config.proxy.global_system_prompt.clone());
     crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::update_prompt_rewrite_config(
         &config.proxy.prompt_rewrite,
+    );
+    crate::proxy::pipeline::rotation::set_request_429_grace_ms(
+        config.proxy.scheduling.resolve_request_429_grace_ms(),
     );
     crate::proxy::update_image_thinking_mode(config.proxy.image_thinking_mode.clone());
     crate::proxy::update_multimodal_config(config.proxy.multimodal.clone());
@@ -533,10 +572,12 @@ pub async fn save_config(
         Some(config.proxy.experimental.thinking_max_memory_turns),
         Some(config.proxy.experimental.enable_global_compaction_strip),
     );
+    crate::proxy::config::set_request_type_mode(&config.proxy.experimental.request_type_mode);
 
-    // 同步健康检查日志捕获开关
+    // 同步监控开关与健康检查日志捕获开关
     let monitor_lock = proxy_state.monitor.read().await;
     if let Some(monitor) = monitor_lock.as_ref() {
+        monitor.set_enabled(config.proxy.enable_logging);
         monitor.set_capture_health_logs(config.proxy.capture_health_logs);
     }
 
@@ -589,6 +630,7 @@ pub async fn save_config(
             Some(config.proxy.experimental.thinking_max_memory_turns),
             Some(config.proxy.experimental.enable_global_compaction_strip),
         );
+        crate::proxy::config::set_request_type_mode(&config.proxy.experimental.request_type_mode);
         // 更新代理池配置
         instance
             .axum_server
@@ -598,6 +640,14 @@ pub async fn save_config(
         instance
             .axum_server
             .update_qos_auto_jail(config.proxy.qos_auto_jail);
+        instance
+            .token_manager
+            .set_silent_mode(crate::modules::config::is_silent_mode_effective(&config));
+        // 更新调度策略配置
+        instance
+            .token_manager
+            .update_sticky_config(config.proxy.scheduling.clone())
+            .await;
         // 更新熔断配置
         instance
             .token_manager
@@ -633,12 +683,27 @@ pub async fn save_config(
         admin
             .axum_server
             .token_manager
+            .set_silent_mode(crate::modules::config::is_silent_mode_effective(&config));
+        admin
+            .axum_server
+            .token_manager
+            .update_sticky_config(config.proxy.scheduling.clone())
+            .await;
+        admin
+            .axum_server
+            .token_manager
             .update_circuit_breaker_config(config.circuit_breaker.clone())
             .await;
         tracing::debug!("已同步热更新管理服务器 (Admin Server) 配置");
     }
 
-    Ok(())
+    // [NEW Issue #4004] 同步热更新所有活跃 TokenManager 的模型账号绑定规则
+    for tm in proxy_state.active_token_managers().await {
+        tm.update_model_bindings(config.proxy.model_bindings.clone())
+            .await;
+    }
+
+    Ok(config)
 }
 
 // --- OAuth 命令 ---
@@ -648,14 +713,24 @@ pub async fn save_config(
 pub async fn start_oauth_login(
     app_handle: tauri::AppHandle,
     oauth_client_key: Option<String>,
+    proxy_id: Option<String>,
+    strict_proxy: Option<bool>,
 ) -> Result<Account, String> {
     modules::logger::log_info("开始 OAuth 授权流程...");
     let service = modules::account_service::AccountService::new(
         crate::modules::integration::SystemManager::Desktop(app_handle.clone()),
     );
 
+    let proxy_options = crate::proxy::proxy_pool::AddAccountProxyOptions {
+        proxy_id,
+        strict_proxy: strict_proxy.unwrap_or(false),
+    };
+
     // 桌面端负责唤起系统浏览器；Headless/Web 路径由前端展示授权链接。
-    let auth_url = service.prepare_oauth_url(oauth_client_key).await?;
+    // 代理选项随 prepare 写入 flow state，complete 时回读，保证与上游行为一致。
+    let auth_url = service
+        .prepare_oauth_url_with_options(oauth_client_key, proxy_options)
+        .await?;
     app_handle
         .opener()
         .open_url(&auth_url, None::<String>)
@@ -704,11 +779,19 @@ pub async fn complete_oauth_login(app_handle: tauri::AppHandle) -> Result<Accoun
 pub async fn prepare_oauth_url(
     app_handle: tauri::AppHandle,
     oauth_client_key: Option<String>,
+    proxy_id: Option<String>,
+    strict_proxy: Option<bool>,
 ) -> Result<String, String> {
     let service = modules::account_service::AccountService::new(
         crate::modules::integration::SystemManager::Desktop(app_handle.clone()),
     );
-    service.prepare_oauth_url(oauth_client_key).await
+    let proxy_options = crate::proxy::proxy_pool::AddAccountProxyOptions {
+        proxy_id,
+        strict_proxy: strict_proxy.unwrap_or(false),
+    };
+    service
+        .prepare_oauth_url_with_options(oauth_client_key, proxy_options)
+        .await
 }
 
 #[cfg(feature = "desktop")]
@@ -725,12 +808,24 @@ pub async fn submit_oauth_code(
     app_handle: tauri::AppHandle,
     code: String,
     state: Option<String>,
+    proxy_id: Option<String>,
+    strict_proxy: Option<bool>,
 ) -> Result<crate::models::Account, String> {
     modules::logger::log_info("收到手动提交 OAuth Code 请求");
     let service = modules::account_service::AccountService::new(
         crate::modules::integration::SystemManager::Desktop(app_handle),
     );
-    service.submit_oauth_code(code, state).await
+    let override_opts = if proxy_id.is_some() || strict_proxy.is_some() {
+        Some(crate::proxy::proxy_pool::AddAccountProxyOptions {
+            proxy_id,
+            strict_proxy: strict_proxy.unwrap_or(false),
+        })
+    } else {
+        None
+    };
+    service
+        .submit_oauth_code_with_options(code, state, override_opts)
+        .await
 }
 
 #[cfg(feature = "desktop")]
@@ -816,8 +911,10 @@ pub async fn import_custom_db(
     let account_id = account.id.clone();
     modules::account::set_current_account_id(&account_id)?;
 
-    // 自动触发刷新额度
-    let _ = internal_refresh_account_quota(&app, &mut account).await;
+    // 自动触发刷新额度（静默常驻模式下仅本地切换同步，不发送自动配额查询）
+    if !crate::modules::config::is_silent_mode_enabled() {
+        let _ = internal_refresh_account_quota(&app, &mut account).await;
+    }
 
     // 刷新托盘图标展示
     crate::runtime::events::emit_empty("tray://refresh")(&app);
@@ -884,8 +981,10 @@ pub async fn sync_account_from_db(
     let account_id = account.id.clone();
     modules::account::set_current_account_id_with_target(&account_id, current_target)?;
 
-    // 自动触发刷新额度
-    let _ = internal_refresh_account_quota(&app, &mut account).await;
+    // 自动触发刷新额度（静默常驻模式下仅本地切换同步，不发送自动配额查询）
+    if !crate::modules::config::is_silent_mode_enabled() {
+        let _ = internal_refresh_account_quota(&app, &mut account).await;
+    }
 
     // 刷新托盘图标展示
     crate::runtime::events::emit_empty("tray://refresh")(&app);
@@ -1484,12 +1583,14 @@ pub async fn toggle_proxy_status(
             if pref_id.as_deref() == Some(&account_id) {
                 tm.set_preferred_account(None).await;
 
-                if let Ok(mut cfg) = crate::modules::config::load_app_config() {
+                let _ = crate::modules::config::update_app_config_if(|cfg| {
                     if cfg.proxy.preferred_account_id.as_deref() == Some(&account_id) {
                         cfg.proxy.preferred_account_id = None;
-                        let _ = crate::modules::config::save_app_config(&cfg);
+                        true
+                    } else {
+                        false
                     }
-                }
+                });
             }
         } else {
             // 手动重新启用时，清理遗留 QoS 隔离/失败计数/模型临时熔断/内存限流锁定
@@ -1604,6 +1705,35 @@ pub async fn auto_fetch_account_project_id(
     Ok(pid)
 }
 
+pub(crate) fn normalize_and_validate_account_label(
+    raw_label: &str,
+) -> Result<Option<String>, String> {
+    let mut tags: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for segment in raw_label.split([',', '，']) {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 15 {
+            return Err("单个标签长度不能超过15个字符".to_string());
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            tags.push(trimmed.to_string());
+        }
+    }
+
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    if tags.len() > 8 {
+        return Err("最多只能添加 8 个标签".to_string());
+    }
+    Ok(Some(tags.join(",")))
+}
+
 /// 更新账号自定义标签
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -1611,24 +1741,58 @@ pub async fn update_account_label(account_id: String, label: String) -> Result<(
     modules::account_ops::update_account_label(&account_id, &label)
 }
 
-// ============================================================================
-// HTTP API 设置命令
-// ============================================================================
-
-/// 获取 HTTP API 设置
+/// 更新账号模型访问规则 (Fixes #4004)
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_http_api_settings() -> Result<crate::modules::http_api::HttpApiSettings, String> {
-    crate::modules::http_api::load_settings()
-}
-
-/// 保存 HTTP API 设置
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn save_http_api_settings(
-    settings: crate::modules::http_api::HttpApiSettings,
+pub async fn update_account_model_access(
+    account_id: String,
+    model_access: Option<crate::models::account::ModelAccessRule>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<(), String> {
-    crate::modules::http_api::save_settings(&settings)
+    modules::logger::log_info(&format!(
+        "更新账号模型访问规则: {} -> {:?}",
+        account_id, model_access
+    ));
+
+    // 1. 读取账号文件
+    let data_dir = modules::account::get_data_dir()?;
+    let account_path = data_dir
+        .join("accounts")
+        .join(format!("{}.json", account_id));
+
+    if !account_path.exists() {
+        return Err(format!("账号文件不存在: {}", account_id));
+    }
+
+    let content =
+        std::fs::read_to_string(&account_path).map_err(|e| format!("读取账号文件失败: {}", e))?;
+
+    let mut account_json: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("解析账号文件失败: {}", e))?;
+
+    // 2. 更新 model_access 字段
+    match &model_access {
+        Some(rule) => {
+            account_json["model_access"] =
+                serde_json::to_value(rule).map_err(|e| format!("序列化模型访问规则失败: {}", e))?;
+        }
+        None => {
+            account_json["model_access"] = serde_json::Value::Null;
+        }
+    }
+
+    // 3. 保存到磁盘
+    let json_str = serde_json::to_string_pretty(&account_json)
+        .map_err(|e| format!("序列化账号数据失败: {}", e))?;
+    std::fs::write(&account_path, json_str).map_err(|e| format!("写入账号文件失败: {}", e))?;
+
+    // 4. 通知 TokenManager 重新加载该账号
+    crate::proxy::server::trigger_account_reload(&account_id);
+    for tm in proxy_state.active_token_managers().await {
+        let _ = tm.reload_account(&account_id).await;
+    }
+
+    Ok(())
 }
 
 // ============================================================================
@@ -1642,38 +1806,54 @@ pub use crate::modules::token_stats::{AccountTokenStats, TokenStatsAggregated, T
 pub async fn get_token_stats_minute(
     minutes: i64,
     step_minutes: i64,
+    start_ts: Option<i64>,
 ) -> Result<Vec<TokenStatsAggregated>, String> {
-    crate::modules::token_stats::get_minute_stats(minutes, step_minutes)
+    crate::modules::token_stats::get_minute_stats(minutes, step_minutes, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_token_stats_hourly(hours: i64) -> Result<Vec<TokenStatsAggregated>, String> {
-    crate::modules::token_stats::get_hourly_stats(hours)
+pub async fn get_token_stats_hourly(
+    hours: i64,
+    start_ts: Option<i64>,
+) -> Result<Vec<TokenStatsAggregated>, String> {
+    crate::modules::token_stats::get_hourly_stats(hours, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_token_stats_daily(days: i64) -> Result<Vec<TokenStatsAggregated>, String> {
-    crate::modules::token_stats::get_daily_stats(days)
+pub async fn get_token_stats_daily(
+    days: i64,
+    start_ts: Option<i64>,
+) -> Result<Vec<TokenStatsAggregated>, String> {
+    crate::modules::token_stats::get_daily_stats(days, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_token_stats_weekly(weeks: i64) -> Result<Vec<TokenStatsAggregated>, String> {
-    crate::modules::token_stats::get_weekly_stats(weeks)
+pub async fn get_token_stats_weekly(
+    weeks: i64,
+    start_ts: Option<i64>,
+) -> Result<Vec<TokenStatsAggregated>, String> {
+    crate::modules::token_stats::get_weekly_stats(weeks, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_token_stats_by_account(hours: i64) -> Result<Vec<AccountTokenStats>, String> {
-    crate::modules::token_stats::get_account_stats(hours)
+pub async fn get_token_stats_by_account(
+    hours: i64,
+    start_ts: Option<i64>,
+) -> Result<Vec<AccountTokenStats>, String> {
+    crate::modules::token_stats::get_account_stats(hours, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_token_stats_summary(hours: i64) -> Result<TokenStatsSummary, String> {
-    crate::modules::token_stats::get_summary_stats(hours)
+pub async fn get_token_stats_summary(
+    hours: i64,
+    start_ts: Option<i64>,
+) -> Result<TokenStatsSummary, String> {
+    crate::modules::token_stats::get_summary_stats(hours, start_ts)
 }
 
 #[cfg(feature = "desktop")]
@@ -1681,8 +1861,9 @@ pub async fn get_token_stats_summary(hours: i64) -> Result<TokenStatsSummary, St
 pub async fn get_token_stats_by_model(
     hours: i64,
     view_mode: Option<String>,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::ModelTokenStats>, String> {
-    crate::modules::token_stats::get_model_stats(hours, view_mode.as_deref())
+    crate::modules::token_stats::get_model_stats(hours, view_mode.as_deref(), start_ts)
 }
 
 #[cfg(feature = "desktop")]
@@ -1691,8 +1872,14 @@ pub async fn get_token_stats_model_trend_minute(
     minutes: i64,
     step_minutes: i64,
     view_mode: Option<String>,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::ModelTrendPoint>, String> {
-    crate::modules::token_stats::get_model_trend_minute(minutes, step_minutes, view_mode.as_deref())
+    crate::modules::token_stats::get_model_trend_minute(
+        minutes,
+        step_minutes,
+        view_mode.as_deref(),
+        start_ts,
+    )
 }
 
 #[cfg(feature = "desktop")]
@@ -1700,8 +1887,9 @@ pub async fn get_token_stats_model_trend_minute(
 pub async fn get_token_stats_model_trend_hourly(
     hours: i64,
     view_mode: Option<String>,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::ModelTrendPoint>, String> {
-    crate::modules::token_stats::get_model_trend_hourly(hours, view_mode.as_deref())
+    crate::modules::token_stats::get_model_trend_hourly(hours, view_mode.as_deref(), start_ts)
 }
 
 #[cfg(feature = "desktop")]
@@ -1709,8 +1897,9 @@ pub async fn get_token_stats_model_trend_hourly(
 pub async fn get_token_stats_model_trend_daily(
     days: i64,
     view_mode: Option<String>,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::ModelTrendPoint>, String> {
-    crate::modules::token_stats::get_model_trend_daily(days, view_mode.as_deref())
+    crate::modules::token_stats::get_model_trend_daily(days, view_mode.as_deref(), start_ts)
 }
 
 #[cfg(feature = "desktop")]
@@ -1718,24 +1907,27 @@ pub async fn get_token_stats_model_trend_daily(
 pub async fn get_token_stats_account_trend_minute(
     minutes: i64,
     step_minutes: i64,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::AccountTrendPoint>, String> {
-    crate::modules::token_stats::get_account_trend_minute(minutes, step_minutes)
+    crate::modules::token_stats::get_account_trend_minute(minutes, step_minutes, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_account_trend_hourly(
     hours: i64,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::AccountTrendPoint>, String> {
-    crate::modules::token_stats::get_account_trend_hourly(hours)
+    crate::modules::token_stats::get_account_trend_hourly(hours, start_ts)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_account_trend_daily(
     days: i64,
+    start_ts: Option<i64>,
 ) -> Result<Vec<crate::modules::token_stats::AccountTrendPoint>, String> {
-    crate::modules::token_stats::get_account_trend_daily(days)
+    crate::modules::token_stats::get_account_trend_daily(days, start_ts)
 }
 
 #[cfg(feature = "desktop")]
@@ -1895,5 +2087,43 @@ mod agy_account_sync_tests {
             find_agy_account(vec![account("old", "old-token")], "unknown-token").unwrap_err();
         assert!(!error.contains("unknown-token"));
         assert!(find_agy_account(vec![account("empty", "")], "").is_err());
+    }
+}
+
+#[cfg(test)]
+mod label_validation_tests {
+    use super::normalize_and_validate_account_label;
+
+    #[test]
+    fn empty_or_whitespace_clears_label() {
+        assert_eq!(normalize_and_validate_account_label("").unwrap(), None);
+        assert_eq!(
+            normalize_and_validate_account_label(" ,  ， ").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn allows_multiple_tags_exceeding_15_total_chars() {
+        let raw = "主力账号,备用高配,Claude专用,测试环境";
+        assert!(raw.chars().count() > 15);
+        assert_eq!(
+            normalize_and_validate_account_label(raw).unwrap(),
+            Some("主力账号,备用高配,Claude专用,测试环境".to_string())
+        );
+    }
+
+    #[test]
+    fn handles_fullwidth_commas_and_case_insensitive_dedup() {
+        assert_eq!(
+            normalize_and_validate_account_label("Pro，pro, Backup , ").unwrap(),
+            Some("Pro,Backup".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_single_tag_over_15_chars_and_over_8_tags() {
+        assert!(normalize_and_validate_account_label("1234567890123456").is_err());
+        assert!(normalize_and_validate_account_label("t1,t2,t3,t4,t5,t6,t7,t8,t9").is_err());
     }
 }
