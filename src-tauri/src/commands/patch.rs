@@ -86,6 +86,7 @@ fn get_safe_backup_path(path: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.deep_compact.bak", path.display()))
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn patch_agy_binary(file_path: String) -> Result<String, String> {
     let mut actual_path = file_path.clone();
@@ -585,12 +586,14 @@ fn resolve_claude_binary_path(custom_path: Option<String>) -> Result<std::path::
 }
 
 /// 列出系统中所有发现的 Claude Desktop 实例 (暴露给前端选择器)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_claude_installations() -> Result<Vec<ClaudeInstallationInfo>, String> {
     Ok(scan_all_claude_installations())
 }
 
 /// 检查 Claude 客户端的深度归档补丁状态 (外置纯只读检查)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_claude_cowork_patch(
     file_path: Option<String>,
@@ -651,6 +654,7 @@ pub async fn check_claude_cowork_patch(
 }
 
 /// 应用 Claude Cowork 深度归档微创等长补丁 (外置独立工具命令)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn apply_claude_cowork_patch(file_path: Option<String>) -> Result<String, String> {
     let path = resolve_claude_binary_path(file_path)?;
@@ -863,6 +867,7 @@ pub async fn apply_claude_cowork_patch(file_path: Option<String>) -> Result<Stri
 }
 
 /// 还原 Claude Cowork 原始修剪逻辑 (外置独立工具命令)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn revert_claude_cowork_patch(file_path: Option<String>) -> Result<String, String> {
     let path = resolve_claude_binary_path(file_path)?;
@@ -947,6 +952,7 @@ fn is_claude_running_internal(file_path: Option<&str>) -> bool {
 }
 
 /// 检查 Claude Desktop 客户端是否正在运行
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn is_claude_desktop_running(file_path: Option<String>) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || is_claude_running_internal(file_path.as_deref()))
@@ -955,6 +961,7 @@ pub async fn is_claude_desktop_running(file_path: Option<String>) -> Result<bool
 }
 
 /// 优雅退出并清理 Claude Desktop 进程
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn close_claude_desktop(file_path: Option<String>) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
@@ -1018,6 +1025,7 @@ pub async fn close_claude_desktop(file_path: Option<String>) -> Result<bool, Str
 }
 
 /// 重新启动 Claude Desktop 客户端
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn launch_claude_desktop(file_path: Option<String>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {

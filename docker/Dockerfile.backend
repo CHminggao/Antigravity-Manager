@@ -20,12 +20,6 @@ RUN apt-get update && apt-get install -y \
     wget \
     file \
     libssl-dev \
-    libgtk-3-dev \
-    libwebkit2gtk-4.1-dev \
-    libayatana-appindicator3-dev \
-    librsvg2-dev \
-    libsoup-3.0-dev \
-    libjavascriptcoregtk-4.1-dev \
     perl \
     cmake \
     golang-go \
@@ -48,16 +42,15 @@ WORKDIR /app
 COPY src-tauri ./src-tauri
 COPY src/locales ./src/locales
 
-# tauri::generate_context! requires ../dist to exist at compile time.
-# The real frontend dist is provided at runtime via ABV_DIST_PATH.
-RUN mkdir -p /app/dist && echo '<html><body>placeholder</body></html>' > /app/dist/index.html
+# Headless 编译不再需要前端 dist（不执行 tauri_build::build()），
+# 真实前端资源仅由运行阶段通过 ABV_DIST_PATH 提供。
 
 WORKDIR /app/src-tauri
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/app/src-tauri/target \
-    cargo build --release --bin antigravity-tools && \
-    cp target/release/antigravity-tools /tmp/antigravity-tools
+    cargo build --release --no-default-features --features headless --bin antigravity-server && \
+    cp target/release/antigravity-server /tmp/antigravity-server
 
 # --- Frontend Dist Stage (reuse prebuilt image) ---
 ARG FRONTEND_IMAGE=antigravity-manager:latest
@@ -81,17 +74,11 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
 RUN apt-get update && apt-get install -y \
     tini \
     curl \
-    libssl3 \
-    libsqlite3-0 \
     ca-certificates \
-    libgtk-3-0 \
-    libwebkit2gtk-4.1-0 \
-    libayatana-appindicator3-1 \
-    librsvg2-2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from builder
-COPY --from=backend-builder /tmp/antigravity-tools /app/antigravity-tools
+COPY --from=backend-builder /tmp/antigravity-server /app/antigravity-server
 
 # Copy frontend dist from prebuilt image
 COPY --from=frontend-prebuilt /app/dist /app/dist
@@ -108,5 +95,5 @@ EXPOSE 8045
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -f --max-time 3 http://127.0.0.1:8045/health || exit 1
 
-# Run the application in headless mode
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-tools", "--headless"]
+# Run the standalone headless server (no Tauri runtime)
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-server"]

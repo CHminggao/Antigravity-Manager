@@ -602,7 +602,7 @@ pub fn read_openclaw_config_content() -> Result<String, String> {
     serde_json::to_string_pretty(&config).map_err(|e| format!("Failed to format config: {e}"))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_openclaw_sync_status(proxy_url: Option<String>) -> Result<OpenClawStatus, String> {
     let (installed, version, detected_version_target) = check_openclaw_installed().await;
     tokio::task::spawn_blocking(move || {
@@ -707,7 +707,7 @@ pub async fn get_openclaw_sync_status(proxy_url: Option<String>) -> Result<OpenC
     .unwrap_or_else(|_| Err("Failed to execute check".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_openclaw_sync(
     proxy_url: String,
     api_key: String,
@@ -730,21 +730,21 @@ pub async fn execute_openclaw_sync(
     .unwrap_or_else(|_| Err("Failed to execute sync".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_openclaw_restore() -> Result<(), String> {
     tokio::task::spawn_blocking(restore_openclaw_config)
         .await
         .unwrap_or_else(|_| Err("Failed to execute restore".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_openclaw_clear() -> Result<(), String> {
     tokio::task::spawn_blocking(clear_openclaw_config)
         .await
         .unwrap_or_else(|_| Err("Failed to execute clear".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_openclaw_config_content() -> Result<String, String> {
     tokio::task::spawn_blocking(read_openclaw_config_content)
         .await

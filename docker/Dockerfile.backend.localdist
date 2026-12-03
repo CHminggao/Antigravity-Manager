@@ -19,12 +19,6 @@ RUN apt-get update && apt-get install -y \
     wget \
     file \
     libssl-dev \
-    libgtk-3-dev \
-    libwebkit2gtk-4.1-dev \
-    libayatana-appindicator3-dev \
-    librsvg2-dev \
-    libsoup-3.0-dev \
-    libjavascriptcoregtk-4.1-dev \
     perl \
     cmake \
     golang-go \
@@ -50,15 +44,15 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
 WORKDIR /app
 COPY src-tauri ./src-tauri
 COPY src/locales ./src/locales
-# Copy local dist so tauri::generate_context!() can find frontendDist ("../dist")
+# 本地 dist 仅作为运行期静态资源（Headless 编译不依赖它）
 COPY dist ./dist
 
 WORKDIR /app/src-tauri
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/app/src-tauri/target \
-    cargo build --release --bin antigravity-tools && \
-    cp target/release/antigravity-tools /tmp/antigravity-tools
+    cargo build --release --no-default-features --features headless --bin antigravity-server && \
+    cp target/release/antigravity-server /tmp/antigravity-server
 
 # --- Final Runtime Stage ---
 FROM debian:bookworm-slim
@@ -78,17 +72,11 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
 RUN apt-get update && apt-get install -y \
     tini \
     curl \
-    libssl3 \
-    libsqlite3-0 \
     ca-certificates \
-    libgtk-3-0 \
-    libwebkit2gtk-4.1-0 \
-    libayatana-appindicator3-1 \
-    librsvg2-2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from builder
-COPY --from=backend-builder /tmp/antigravity-tools /app/antigravity-tools
+COPY --from=backend-builder /tmp/antigravity-server /app/antigravity-server
 
 # Copy frontend dist from local build context
 COPY dist /app/dist
@@ -105,5 +93,5 @@ EXPOSE 8045
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -f --max-time 3 http://127.0.0.1:8045/health || exit 1
 
-# Run the application in headless mode
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-tools", "--headless"]
+# Run the standalone headless server (no Tauri runtime)
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-server"]

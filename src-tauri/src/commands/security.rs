@@ -1,5 +1,6 @@
 use crate::modules::security_db;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use tauri::State;
 
 // ==================== 请求/响应结构 ====================
@@ -45,6 +46,7 @@ pub struct IpStatsResponse {
 // ==================== IP 访问日志命令 ====================
 
 /// 获取 IP 访问日志列表
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_ip_access_logs(query: IpAccessLogQuery) -> Result<IpAccessLogResponse, String> {
     let offset = (query.page.max(1) - 1) * query.page_size;
@@ -63,6 +65,7 @@ pub async fn get_ip_access_logs(query: IpAccessLogQuery) -> Result<IpAccessLogRe
 }
 
 /// 获取 IP 统计信息
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_ip_stats() -> Result<IpStatsResponse, String> {
     let stats = security_db::get_ip_stats()?;
@@ -77,6 +80,7 @@ pub async fn get_ip_stats() -> Result<IpStatsResponse, String> {
 }
 
 /// 清空 IP 访问日志
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_ip_access_logs() -> Result<(), String> {
     security_db::clear_ip_access_logs()
@@ -85,12 +89,14 @@ pub async fn clear_ip_access_logs() -> Result<(), String> {
 // ==================== IP 黑名单命令 ====================
 
 /// 获取 IP 黑名单列表
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_ip_blacklist() -> Result<Vec<security_db::IpBlacklistEntry>, String> {
     security_db::get_blacklist()
 }
 
 /// 添加 IP 到黑名单
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn add_ip_to_blacklist(request: AddBlacklistRequest) -> Result<(), String> {
     // 验证 IP 格式
@@ -111,6 +117,7 @@ pub async fn add_ip_to_blacklist(request: AddBlacklistRequest) -> Result<(), Str
 }
 
 /// 从黑名单移除 IP
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_ip_from_blacklist(ip_pattern: String) -> Result<(), String> {
     // 先获取黑名单列表，找到对应的id
@@ -125,6 +132,7 @@ pub async fn remove_ip_from_blacklist(ip_pattern: String) -> Result<(), String> 
 }
 
 /// 清空黑名单
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_ip_blacklist() -> Result<(), String> {
     // 获取所有黑名单条目并逐个删除
@@ -136,6 +144,7 @@ pub async fn clear_ip_blacklist() -> Result<(), String> {
 }
 
 /// 检查 IP 是否在黑名单中
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_ip_in_blacklist(ip: String) -> Result<bool, String> {
     security_db::is_ip_in_blacklist(&ip)
@@ -144,12 +153,14 @@ pub async fn check_ip_in_blacklist(ip: String) -> Result<bool, String> {
 // ==================== IP 白名单命令 ====================
 
 /// 获取 IP 白名单列表
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_ip_whitelist() -> Result<Vec<security_db::IpWhitelistEntry>, String> {
     security_db::get_whitelist()
 }
 
 /// 添加 IP 到白名单
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn add_ip_to_whitelist(request: AddWhitelistRequest) -> Result<(), String> {
     // 验证 IP 格式
@@ -165,6 +176,7 @@ pub async fn add_ip_to_whitelist(request: AddWhitelistRequest) -> Result<(), Str
 }
 
 /// 从白名单移除 IP
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_ip_from_whitelist(ip_pattern: String) -> Result<(), String> {
     // 先获取白名单列表，找到对应的id
@@ -179,6 +191,7 @@ pub async fn remove_ip_from_whitelist(ip_pattern: String) -> Result<(), String> 
 }
 
 /// 清空白名单
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_ip_whitelist() -> Result<(), String> {
     // 获取所有白名单条目并逐个删除
@@ -190,6 +203,7 @@ pub async fn clear_ip_whitelist() -> Result<(), String> {
 }
 
 /// 检查 IP 是否在白名单中
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_ip_in_whitelist(ip: String) -> Result<bool, String> {
     security_db::is_ip_in_whitelist(&ip)
@@ -198,9 +212,10 @@ pub async fn check_ip_in_whitelist(ip: String) -> Result<bool, String> {
 // ==================== 安全配置命令 ====================
 
 /// 获取安全监控配置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_security_config(
-    app_state: State<'_, crate::commands::proxy::ProxyServiceState>,
+    app_state: State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<crate::proxy::config::SecurityMonitorConfig, String> {
     // 1. 尝试从运行中的实例获取 (内存中可能由最新的配置)
     let instance_lock = app_state.instance.read().await;
@@ -215,10 +230,11 @@ pub async fn get_security_config(
 }
 
 /// 更新安全监控配置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_security_config(
     config: crate::proxy::config::SecurityMonitorConfig,
-    app_state: State<'_, crate::commands::proxy::ProxyServiceState>,
+    app_state: State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<(), String> {
     // 1. 同步保存到配置文件
     let mut app_config = crate::modules::config::load_app_config()
@@ -248,6 +264,7 @@ pub async fn update_security_config(
 // ==================== 统计分析命令 ====================
 
 /// 获取 IP Token 消耗统计
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_ip_token_stats(
     limit: Option<usize>,

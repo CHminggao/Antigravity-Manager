@@ -76,16 +76,13 @@ pub fn try_acquire_refresh_lock() -> Option<RefreshLockGuard> {
 }
 
 /// 启动后台自动配额刷新调度协程
-pub fn start_auto_refresh(
-    app_handle: Option<tauri::AppHandle>,
-    proxy_state: crate::commands::proxy::ProxyServiceState,
-) {
+pub fn start_auto_refresh(proxy_state: crate::runtime::proxy::state::ProxyServiceState) {
     if AUTO_REFRESH_STARTED.swap(true, Ordering::SeqCst) {
         logger::log_info("[AutoRefresh] Background auto-refresh worker is already running");
         return;
     }
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         logger::log_info(
             "[AutoRefresh] Background auto-refresh scheduler started. Initializing timer...",
         );
@@ -156,15 +153,16 @@ pub fn start_auto_refresh(
                     ));
 
                     let state_clone = proxy_state.clone();
-                    let handle_clone = app_handle.clone();
+                    let integration_for_refresh =
+                        crate::modules::integration::SystemManager::Headless;
                     let refresh_interval_mins = app_config.refresh_interval;
 
                     // 异步执行刷新，防止长时间阻塞主轮询 tick
                     tokio::spawn(async move {
                         let _task_guard = guard;
-                        match crate::commands::refresh_all_quotas_internal(
+                        match crate::modules::quota_refresh::refresh_all_quotas_internal(
                             &state_clone,
-                            handle_clone,
+                            &integration_for_refresh,
                         )
                         .await
                         {

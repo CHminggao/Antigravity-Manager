@@ -101,7 +101,7 @@ pub struct AppState {
     pub integration: crate::modules::integration::SystemManager, // [NEW] 系统集成层实现
     pub account_service: Arc<crate::modules::account_service::AccountService>, // [NEW] 账号管理服务层
     pub security: Arc<RwLock<crate::proxy::ProxySecurityConfig>>,              // [NEW] 安全配置状态
-    pub cloudflared_state: Arc<crate::commands::cloudflared::CloudflaredState>, // [NEW] Cloudflared 插件状态
+    pub cloudflared_state: Arc<crate::runtime::cloudflared::CloudflaredState>, // [NEW] Cloudflared 插件状态
     pub is_running: Arc<RwLock<bool>>, // [NEW] 运行状态标识
     pub port: u16,                     // [NEW] 本地监听端口 (v4.0.8 修复)
     pub proxy_pool_state: Arc<tokio::sync::RwLock<crate::proxy::config::ProxyPoolConfig>>, // [FIX Web Mode]
@@ -442,7 +442,7 @@ pub struct AxumServer {
     experimental: Arc<RwLock<crate::proxy::config::ExperimentalConfig>>,
     debug_logging: Arc<RwLock<crate::proxy::config::DebugLoggingConfig>>,
     #[allow(dead_code)] // 预留给 cloudflared 运行状态查询与后续控制
-    pub cloudflared_state: Arc<crate::commands::cloudflared::CloudflaredState>,
+    pub cloudflared_state: Arc<crate::runtime::cloudflared::CloudflaredState>,
     pub is_running: Arc<RwLock<bool>>,
     pub port: u16,
     pub token_manager: Arc<TokenManager>, // [NEW] 暴露出 TokenManager 供反代服务复用
@@ -546,7 +546,7 @@ impl AxumServer {
         debug_logging: crate::proxy::config::DebugLoggingConfig,
 
         integration: crate::modules::integration::SystemManager,
-        cloudflared_state: Arc<crate::commands::cloudflared::CloudflaredState>,
+        cloudflared_state: Arc<crate::runtime::cloudflared::CloudflaredState>,
         proxy_pool_config: crate::proxy::config::ProxyPoolConfig, // [NEW]
         only_raw_quota_models: bool,
         image_scheduler_config: crate::proxy::config::ImageSchedulerConfig,
@@ -2812,8 +2812,7 @@ async fn admin_set_data_dir(
 // --- User Token Handlers ---
 
 async fn admin_list_user_tokens() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let tokens = crate::commands::user_token::list_user_tokens()
-        .await
+    let tokens = crate::modules::user_token_service::list_user_tokens()
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2825,8 +2824,7 @@ async fn admin_list_user_tokens() -> Result<impl IntoResponse, (StatusCode, Json
 
 async fn admin_get_user_token_summary(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let summary = crate::commands::user_token::get_user_token_summary()
-        .await
+    let summary = crate::modules::user_token_service::get_user_token_summary()
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2837,10 +2835,9 @@ async fn admin_get_user_token_summary(
 }
 
 async fn admin_create_user_token(
-    Json(payload): Json<crate::commands::user_token::CreateTokenRequest>,
+    Json(payload): Json<crate::modules::user_token_service::CreateTokenRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let token = crate::commands::user_token::create_user_token(payload)
-        .await
+    let token = crate::modules::user_token_service::create_user_token(payload)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2860,8 +2857,7 @@ async fn admin_renew_user_token(
     Path(id): Path<String>,
     Json(payload): Json<RenewTokenRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    crate::commands::user_token::renew_user_token(id, payload.expires_type)
-        .await
+    crate::modules::user_token_service::renew_user_token(&id, &payload.expires_type)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2874,8 +2870,7 @@ async fn admin_renew_user_token(
 async fn admin_delete_user_token(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    crate::commands::user_token::delete_user_token(id)
-        .await
+    crate::modules::user_token_service::delete_user_token(&id)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2887,10 +2882,9 @@ async fn admin_delete_user_token(
 
 async fn admin_update_user_token(
     Path(id): Path<String>,
-    Json(payload): Json<crate::commands::user_token::UpdateTokenRequest>,
+    Json(payload): Json<crate::modules::user_token_service::UpdateTokenRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    crate::commands::user_token::update_user_token(id, payload)
-        .await
+    crate::modules::user_token_service::update_user_token(&id, payload)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2909,8 +2903,7 @@ async fn admin_get_user_token_stats(
     Path(id): Path<String>,
     Query(query): Query<TokenStatsQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let stats = crate::commands::user_token::get_user_token_stats(id, query.time_range)
-        .await
+    let stats = crate::modules::user_token_service::get_user_token_stats(&id, query.time_range)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2923,8 +2916,7 @@ async fn admin_get_user_token_stats(
 async fn admin_get_user_tokens_ranking(
     Query(query): Query<TokenStatsQuery>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let list = crate::commands::user_token::get_user_tokens_ranking(query.time_range)
-        .await
+    let list = crate::modules::user_token_service::get_user_tokens_ranking(query.time_range)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2948,8 +2940,7 @@ async fn admin_should_check_updates() -> Result<impl IntoResponse, (StatusCode, 
 
 async fn admin_get_antigravity_path() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)>
 {
-    let path = crate::commands::get_antigravity_path(Some(true))
-        .await
+    let path = crate::modules::account_ops::get_antigravity_path(Some(true))
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2961,7 +2952,7 @@ async fn admin_get_antigravity_path() -> Result<impl IntoResponse, (StatusCode, 
 
 async fn admin_get_antigravity_args() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)>
 {
-    let args = crate::commands::get_antigravity_args().await.map_err(|e| {
+    let args = crate::modules::account_ops::get_antigravity_args().map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: e }),
@@ -2972,8 +2963,7 @@ async fn admin_get_antigravity_args() -> Result<impl IntoResponse, (StatusCode, 
 
 async fn admin_clear_antigravity_cache(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let res = crate::commands::clear_antigravity_cache()
-        .await
+    let res = crate::modules::account_ops::clear_antigravity_cache()
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2985,8 +2975,7 @@ async fn admin_clear_antigravity_cache(
 
 async fn admin_get_antigravity_cache_paths(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let res = crate::commands::get_antigravity_cache_paths()
-        .await
+    let res = crate::modules::account_ops::get_antigravity_cache_paths()
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2997,7 +2986,7 @@ async fn admin_get_antigravity_cache_paths(
 }
 
 async fn admin_clear_log_cache() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    crate::commands::clear_log_cache().await.map_err(|e| {
+    crate::modules::account_ops::clear_log_cache().map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: e }),
@@ -3378,7 +3367,7 @@ async fn admin_check_hub_update() -> impl IntoResponse {
         .as_deref()
         .map_or(false, crate::modules::hub_version::is_update_available);
 
-    Json(crate::commands::proxy::HubUpdateStatus {
+    Json(crate::runtime::proxy::config_api::HubUpdateStatus {
         current,
         latest,
         update_available,
@@ -3406,11 +3395,11 @@ async fn admin_detect_remote_hub_fingerprint(
 }
 
 async fn admin_get_effective_first_byte_timeouts() -> impl IntoResponse {
-    Json(crate::commands::proxy::get_effective_first_byte_timeouts())
+    Json(crate::runtime::proxy::config_api::get_effective_first_byte_timeouts())
 }
 
 async fn admin_get_effective_upload_timeouts() -> impl IntoResponse {
-    Json(crate::commands::proxy::get_effective_timeout_config())
+    Json(crate::runtime::proxy::config_api::get_effective_timeout_config())
 }
 
 async fn admin_toggle_auto_launch(Json(_payload): Json<serde_json::Value>) -> impl IntoResponse {
@@ -3472,7 +3461,7 @@ async fn admin_batch_import_accounts(
     Json(payload): Json<BatchImportPayload>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
     let entries = payload.into_entries();
-    let result = crate::modules::account::batch_import_accounts_logic(None, entries)
+    let result = crate::modules::account_ops::batch_import_accounts_logic(entries)
         .await
         .map_err(|e| {
             (
@@ -3650,8 +3639,7 @@ async fn admin_update_account_label(
     Path(account_id): Path<String>,
     Json(payload): Json<AccountLabelRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    crate::commands::update_account_label(account_id, payload.label)
-        .await
+    crate::modules::account_ops::update_account_label(&account_id, &payload.label)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3713,7 +3701,7 @@ async fn admin_clear_account_forbidden(
 
 async fn admin_warm_up_all_accounts() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)>
 {
-    let result = crate::commands::warm_up_all_accounts().await.map_err(|e| {
+    let result = crate::modules::quota::warm_up_all_accounts().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: e }),
@@ -3725,7 +3713,7 @@ async fn admin_warm_up_all_accounts() -> Result<impl IntoResponse, (StatusCode, 
 async fn admin_warm_up_account(
     Path(account_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
-    let result = crate::commands::warm_up_account(account_id)
+    let result = crate::modules::quota::warm_up_account(&account_id)
         .await
         .map_err(|e| {
             (
@@ -4018,7 +4006,7 @@ async fn admin_delete_device_version(
 async fn admin_open_folder() -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
     // Note: In Web mode, this may not actually open a local folder unless the backend handles it.
     // For ABV_Refactor, the backend should use opener to open it on the server (the desktop).
-    crate::commands::open_data_folder().await.map_err(|e| {
+    crate::modules::account_ops::open_data_folder().map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: e }),
@@ -5030,7 +5018,7 @@ async fn admin_execute_opencode_remove_provider(
     crate::proxy::opencode_sync::execute_opencode_remove_provider(payload.provider_id)
         .await
         .map(|_| StatusCode::OK)
-        .map_err(|e| {
+        .map_err(|e: String| {
             let status = if crate::proxy::opencode_sync::is_provider_validation_error(&e) {
                 StatusCode::BAD_REQUEST
             } else {

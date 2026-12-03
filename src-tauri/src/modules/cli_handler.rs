@@ -473,7 +473,7 @@ async fn handle_import_command(args: &[String]) -> Result<(), String> {
     );
 
     let start = std::time::Instant::now();
-    let result = account::batch_import_accounts_logic(None, entries).await?;
+    let result = account::batch_import_accounts_logic(entries).await?;
     let duration = start.elapsed();
 
     println!(

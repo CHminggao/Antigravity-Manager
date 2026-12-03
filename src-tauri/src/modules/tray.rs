@@ -536,9 +536,9 @@ pub fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                             tracing::info!("[Tray] 退出网关触发，开始全面清理服务与端口...");
 
                             let state =
-                                app_handle.state::<crate::commands::proxy::ProxyServiceState>();
+                                app_handle.state::<crate::runtime::proxy::state::ProxyServiceState>();
                             let cf_state = app_handle
-                                .state::<crate::commands::cloudflared::CloudflaredState>();
+                                .state::<crate::runtime::cloudflared::CloudflaredState>();
 
                             // 1. 终止 cloudflared 隧道子进程
                             let _ = tokio::time::timeout(

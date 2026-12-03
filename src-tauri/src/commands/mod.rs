@@ -1,7 +1,11 @@
-use crate::models::{Account, AppConfig, QuotaData};
-use crate::modules;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
+use crate::models::{Account, AppConfig, QuotaData};
+#[cfg(feature = "desktop")]
+use crate::modules;
+#[cfg(feature = "desktop")]
 use tauri::{Emitter, Manager};
+#[cfg(feature = "desktop")]
 use tauri_plugin_opener::OpenerExt;
 
 // 导出 proxy 命令
@@ -21,9 +25,10 @@ pub mod patch;
 pub use patch::*;
 
 /// 列出所有账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_accounts(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<Vec<Account>, String> {
     let mut accounts = tokio::task::spawn_blocking(move || modules::list_accounts())
         .await
@@ -95,10 +100,11 @@ pub async fn list_accounts(
 }
 
 /// 手动解除账号的小黑屋限制 (QoS 隔离与冷却)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn release_account_qos_jail(
     account_id: String,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<(), String> {
     let token_manager = {
         if let Ok(instance_lock) = proxy_state.instance.try_read() {
@@ -128,6 +134,7 @@ pub async fn release_account_qos_jail(
 }
 
 /// 手动解除账号指定模型的 403 冻结
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn remove_account_forbidden_model(
     app: tauri::AppHandle,
@@ -137,13 +144,14 @@ pub async fn remove_account_forbidden_model(
     let res =
         crate::modules::account::remove_account_forbidden_model(&account_id, model.as_deref())?;
     let _ = crate::commands::proxy::reload_proxy_accounts(
-        app.state::<crate::commands::proxy::ProxyServiceState>(),
+        app.state::<crate::runtime::proxy::state::ProxyServiceState>(),
     )
     .await;
     Ok(res)
 }
 
 /// 添加账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn add_account(
     app: tauri::AppHandle,
@@ -158,11 +166,11 @@ pub async fn add_account(
 
     // 配额刷新（含封号探针）已由 AccountService 内部统一走 fetch_quota_with_retry，
     // 这里只同步托盘与反代账号池，避免重复探针/重复拉取配额。
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     // 重载账号池
     let _ = crate::commands::proxy::reload_proxy_accounts(
-        app.state::<crate::commands::proxy::ProxyServiceState>(),
+        app.state::<crate::runtime::proxy::state::ProxyServiceState>(),
     )
     .await;
 
@@ -170,16 +178,17 @@ pub async fn add_account(
 }
 
 /// [NEW #3726] 批量异步高性能导入账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn batch_import_accounts(
     app: tauri::AppHandle,
     entries: Vec<crate::models::ImportAccountEntry>,
 ) -> Result<crate::models::BatchImportResult, String> {
-    let result = crate::modules::account::batch_import_accounts_logic(Some(&app), entries).await?;
+    let result = modules::account_ops::batch_import_accounts_logic(entries).await?;
 
     // 批量导入完成后，单次重载代理池
     let _ = crate::commands::proxy::reload_proxy_accounts(
-        app.state::<crate::commands::proxy::ProxyServiceState>(),
+        app.state::<crate::runtime::proxy::state::ProxyServiceState>(),
     )
     .await;
 
@@ -188,10 +197,11 @@ pub async fn batch_import_accounts(
 
 /// 删除账号
 /// 删除账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_account(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
 ) -> Result<(), String> {
     let service = modules::account_service::AccountService::new(
@@ -206,10 +216,11 @@ pub async fn delete_account(
 }
 
 /// 批量删除账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_accounts(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_ids: Vec<String>,
 ) -> Result<(), String> {
     modules::logger::log_info(&format!(
@@ -222,7 +233,7 @@ pub async fn delete_accounts(
     })?;
 
     // 强制同步托盘
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     // Reload token pool
     let _ = crate::commands::proxy::reload_proxy_accounts(proxy_state).await;
@@ -232,9 +243,10 @@ pub async fn delete_accounts(
 
 /// 重新排序账号列表
 /// 根据传入的账号ID数组顺序更新账号排列
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn reorder_accounts(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_ids: Vec<String>,
 ) -> Result<(), String> {
     modules::logger::log_info(&format!(
@@ -252,10 +264,11 @@ pub async fn reorder_accounts(
 }
 
 /// 切换账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn switch_account(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
     target_ide: Option<String>,
 ) -> Result<(), String> {
@@ -268,7 +281,7 @@ pub async fn switch_account(
         .await?;
 
     // 同步托盘
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     // [FIX #820] Notify proxy to clear stale session bindings and reload accounts
     let _ = crate::commands::proxy::reload_proxy_accounts(proxy_state).await;
@@ -277,6 +290,7 @@ pub async fn switch_account(
 }
 
 /// 获取当前账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_current_account() -> Result<Option<Account>, String> {
     // println!("🚀 Backend Command: get_current_account called"); // Commented out to reduce noise for frequent calls, relies on frontend log for frequency
@@ -295,6 +309,7 @@ pub async fn get_current_account() -> Result<Option<Account>, String> {
 }
 
 /// 获取经典款、Antigravity IDE、Antigravity CLI 三大客户端独立生效的当前账号状态
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_active_clients_status() -> Result<crate::models::ActiveClientsStatus, String> {
     tokio::task::spawn_blocking(modules::account::detect_active_clients_status)
@@ -303,8 +318,10 @@ pub async fn get_active_clients_status() -> Result<crate::models::ActiveClientsS
 }
 
 /// 导出账号（包含 refresh_token）
+#[cfg(feature = "desktop")]
 use crate::models::AccountExportResponse;
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_accounts(account_ids: Vec<String>) -> Result<AccountExportResponse, String> {
     tokio::task::spawn_blocking(move || modules::account::export_accounts_by_ids(&account_ids))
@@ -312,117 +329,28 @@ pub async fn export_accounts(account_ids: Vec<String>) -> Result<AccountExportRe
         .unwrap_or_else(|_| Err("Task panicked".to_string()))
 }
 
-/// 内部辅助功能：在添加或导入账号后自动刷新一次额度
-async fn internal_refresh_account_quota(
-    app: &tauri::AppHandle,
-    account: &mut Account,
-) -> Result<QuotaData, String> {
-    modules::logger::log_info(&format!("自动触发刷新配额: {}", account.email));
-
-    // 使用带重试的查询 (Shared logic)
-    match modules::account::fetch_quota_with_retry(account).await {
-        Ok(quota) => {
-            // 更新账号配额
-            let _ = modules::update_account_quota(&account.id, quota.clone());
-            // 更新托盘菜单
-            crate::modules::tray::update_tray_menus(app);
-            Ok(quota)
-        }
-        Err(e) => {
-            modules::logger::log_warn(&format!("自动刷新配额失败 ({}): {}", account.email, e));
-            Err(e.to_string())
-        }
-    }
-}
-
-/// 查询账号配额
+/// 查询账号配额（Tauri 适配：解包 State 后调用共享业务）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn fetch_account_quota(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
 ) -> crate::error::AppResult<QuotaData> {
-    modules::logger::log_info(&format!("手动刷新配额请求: {}", account_id));
-    let mut account =
-        modules::load_account(&account_id).map_err(crate::error::AppError::Account)?;
-
-    // 单账号手动刷新（显式用户意图）：强制执行最新封禁探针
-    let mut quota = modules::account::fetch_quota_with_retry_forced(&mut account).await?;
-
-    // 4. 更新账号配额
-    modules::update_account_quota(&account_id, quota.clone())
+    let quota = crate::modules::account_ops::fetch_account_quota(&proxy_state, &account_id)
+        .await
         .map_err(crate::error::AppError::Account)?;
-
-    quota.ensure_subscription_tier();
-
-    crate::modules::tray::update_tray_menus(&app);
-
-    // 5. 同步到运行中的反代服务（如果已启动，覆盖 instance 与 admin_server）
-    for tm in proxy_state.active_token_managers().await {
-        if quota.models.iter().any(|model| model.percentage > 0) {
-            tm.clear_rate_limit_memory(&account_id);
-        }
-        let _ = tm.reload_account(&account_id).await;
-
-        // Blend TokenManager lockout state only for models that are still 0%
-        if let Some(reset_secs) = tm.get_rate_limit_reset_seconds(&account_id) {
-            if reset_secs > 0 {
-                let reset_iso = chrono::DateTime::<chrono::Utc>::from_timestamp(
-                    chrono::Utc::now().timestamp() + reset_secs as i64,
-                    0,
-                )
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-
-                for model in &mut quota.models {
-                    if model.percentage == 0 {
-                        model.reset_time = reset_iso.clone();
-                    }
-                }
-            }
-        }
-    }
-
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
     Ok(quota)
 }
 
-pub use modules::account::RefreshStats;
-
-/// 刷新所有账号配额 (内部实现)
-pub async fn refresh_all_quotas_internal(
-    proxy_state: &crate::commands::proxy::ProxyServiceState,
-    app_handle: Option<tauri::AppHandle>,
-) -> Result<RefreshStats, String> {
-    let stats = modules::account::refresh_all_quotas_logic().await?;
-
-    // 记录刷新完成时间戳，供后台自动刷新调度器对齐周期 (Fixes #3958)
-    modules::auto_refresh::record_refresh_timestamp(chrono::Utc::now().timestamp());
-
-    // 同步到运行中的反代服务（如果已启动，覆盖 instance 与 admin_server）
-    for tm in proxy_state.active_token_managers().await {
-        let _ = tm.reload_all_accounts().await;
-    }
-
-    // 发送全局刷新事件给 UI (如果需要)
-    if let Some(handle) = app_handle.as_ref() {
-        use tauri::Emitter;
-        let _ = handle.emit("accounts://refreshed", ());
-    }
-
-    // 经典款配额耗尽自动热切换检查与执行
-    let _ = crate::modules::auto_switch::check_and_auto_switch_classic(
-        proxy_state,
-        app_handle.as_ref(),
-    )
-    .await;
-
-    Ok(stats)
-}
+pub use crate::modules::quota_refresh::RefreshStats;
 
 /// 刷新所有账号配额 (Tauri Command)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn refresh_all_quotas(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     app_handle: tauri::AppHandle,
 ) -> Result<RefreshStats, String> {
     let _guard = match modules::auto_refresh::try_acquire_refresh_lock() {
@@ -431,9 +359,14 @@ pub async fn refresh_all_quotas(
             return Err("A quota refresh task is already in progress, please wait.".to_string());
         }
     };
-    refresh_all_quotas_internal(&proxy_state, Some(app_handle)).await
+    crate::modules::quota_refresh::refresh_all_quotas_internal(
+        &proxy_state,
+        &crate::modules::integration::SystemManager::Desktop(app_handle),
+    )
+    .await
 }
 /// 获取设备指纹（当前 storage.json + 账号绑定）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_device_profiles(
     account_id: String,
@@ -442,6 +375,7 @@ pub async fn get_device_profiles(
 }
 
 /// 绑定设备指纹（capture: 采集当前；generate: 生成新指纹），并写入 storage.json
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn bind_device_profile(
     account_id: String,
@@ -451,12 +385,14 @@ pub async fn bind_device_profile(
 }
 
 /// 预览生成一个指纹（不落盘）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn preview_generate_profile() -> Result<crate::models::DeviceProfile, String> {
     Ok(crate::modules::device::generate_profile())
 }
 
 /// 使用给定指纹直接绑定
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn bind_device_profile_with_profile(
     account_id: String,
@@ -466,6 +402,7 @@ pub async fn bind_device_profile_with_profile(
 }
 
 /// 将账号已绑定的指纹应用到 storage.json
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn apply_device_profile(
     account_id: String,
@@ -474,12 +411,14 @@ pub async fn apply_device_profile(
 }
 
 /// 恢复最早的 storage.json 备份（近似“原始”状态）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn restore_original_device() -> Result<String, String> {
     modules::restore_original_device()
 }
 
 /// 列出指纹版本
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_device_versions(
     account_id: String,
@@ -488,6 +427,7 @@ pub async fn list_device_versions(
 }
 
 /// 按版本恢复指纹
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn restore_device_version(
     account_id: String,
@@ -497,12 +437,14 @@ pub async fn restore_device_version(
 }
 
 /// 删除历史指纹（baseline 不可删）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn delete_device_version(account_id: String, version_id: String) -> Result<(), String> {
     modules::delete_device_version(&account_id, &version_id)
 }
 
 /// 打开设备存储目录
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn open_device_folder(app: tauri::AppHandle) -> Result<(), String> {
     let dir = modules::device::get_storage_dir()?;
@@ -516,22 +458,25 @@ pub async fn open_device_folder(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// 加载配置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn load_config() -> Result<AppConfig, String> {
     modules::load_app_config()
 }
 
 /// 兼容别名：获取配置 (load_config)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_config() -> Result<AppConfig, String> {
     load_config().await
 }
 
 /// 保存配置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn save_config(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     mut config: AppConfig,
 ) -> Result<(), String> {
     // 确保保存的 User-Agent 满足最低版本要求 (>= 4.3.0) 避免上游拒绝
@@ -698,6 +643,7 @@ pub async fn save_config(
 
 // --- OAuth 命令 ---
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn start_oauth_login(
     app_handle: tauri::AppHandle,
@@ -708,14 +654,21 @@ pub async fn start_oauth_login(
         crate::modules::integration::SystemManager::Desktop(app_handle.clone()),
     );
 
-    let mut account = service.start_oauth_login(oauth_client_key).await?;
+    // 桌面端负责唤起系统浏览器；Headless/Web 路径由前端展示授权链接。
+    let auth_url = service.prepare_oauth_url(oauth_client_key).await?;
+    app_handle
+        .opener()
+        .open_url(&auth_url, None::<String>)
+        .map_err(|e| format!("failed_to_open_browser: {}", e))?;
+
+    let mut account = service.complete_oauth_login().await?;
 
     // 自动触发刷新额度
     let _ = internal_refresh_account_quota(&app_handle, &mut account).await;
 
     // Reload token pool
     let _ = crate::commands::proxy::reload_proxy_accounts(
-        app_handle.state::<crate::commands::proxy::ProxyServiceState>(),
+        app_handle.state::<crate::runtime::proxy::state::ProxyServiceState>(),
     )
     .await;
 
@@ -723,6 +676,7 @@ pub async fn start_oauth_login(
 }
 
 /// 完成 OAuth 授权（不自动打开浏览器）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn complete_oauth_login(app_handle: tauri::AppHandle) -> Result<Account, String> {
     modules::logger::log_info("完成 OAuth 授权流程 (manual)...");
@@ -737,7 +691,7 @@ pub async fn complete_oauth_login(app_handle: tauri::AppHandle) -> Result<Accoun
 
     // Reload token pool
     let _ = crate::commands::proxy::reload_proxy_accounts(
-        app_handle.state::<crate::commands::proxy::ProxyServiceState>(),
+        app_handle.state::<crate::runtime::proxy::state::ProxyServiceState>(),
     )
     .await;
 
@@ -745,6 +699,7 @@ pub async fn complete_oauth_login(app_handle: tauri::AppHandle) -> Result<Accoun
 }
 
 /// 预生成 OAuth 授权链接 (不打开浏览器)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn prepare_oauth_url(
     app_handle: tauri::AppHandle,
@@ -756,6 +711,7 @@ pub async fn prepare_oauth_url(
     service.prepare_oauth_url(oauth_client_key).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn cancel_oauth_login() -> Result<(), String> {
     modules::oauth_server::cancel_oauth_flow();
@@ -763,6 +719,7 @@ pub async fn cancel_oauth_login() -> Result<(), String> {
 }
 
 /// 手动提交 OAuth Code (用于 Docker/远程环境无法自动回调时)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn submit_oauth_code(
     app_handle: tauri::AppHandle,
@@ -776,17 +733,20 @@ pub async fn submit_oauth_code(
     service.submit_oauth_code(code, state).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn list_oauth_clients(
 ) -> Result<Vec<crate::modules::oauth::OAuthClientDescriptor>, String> {
     crate::modules::oauth::list_oauth_clients()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_active_oauth_client() -> Result<String, String> {
     crate::modules::oauth::get_active_oauth_client_key()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn set_active_oauth_client(client_key: String) -> Result<(), String> {
     crate::modules::oauth::set_active_oauth_client_key(&client_key)
@@ -794,10 +754,11 @@ pub async fn set_active_oauth_client(client_key: String) -> Result<(), String> {
 
 // --- 导入命令 ---
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn import_v1_accounts(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<Vec<Account>, String> {
     let accounts = modules::migration::import_from_v1().await?;
 
@@ -812,10 +773,11 @@ pub async fn import_v1_accounts(
     Ok(accounts)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn import_from_db(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     target_ide: Option<String>,
 ) -> Result<Vec<Account>, String> {
     let imported_accounts =
@@ -833,17 +795,18 @@ pub async fn import_from_db(
         let _ = internal_refresh_account_quota(&app, &mut account).await;
     }
 
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
     let _ = crate::commands::proxy::reload_proxy_accounts(proxy_state).await;
 
     Ok(imported_accounts)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 #[allow(dead_code)]
 pub async fn import_custom_db(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     path: String,
 ) -> Result<Account, String> {
     // 调用重构后的自定义导入函数
@@ -857,7 +820,7 @@ pub async fn import_custom_db(
     let _ = internal_refresh_account_quota(&app, &mut account).await;
 
     // 刷新托盘图标展示
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     // Reload token pool
     let _ = crate::commands::proxy::reload_proxy_accounts(proxy_state).await;
@@ -865,10 +828,11 @@ pub async fn import_custom_db(
     Ok(account)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn sync_account_from_db(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
 ) -> Result<Option<Account>, String> {
     // The CLI stores its login in the system keyring, not an IDE database.
     let index = modules::account::load_account_index()?;
@@ -924,7 +888,7 @@ pub async fn sync_account_from_db(
     let _ = internal_refresh_account_quota(&app, &mut account).await;
 
     // 刷新托盘图标展示
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     // Reload token pool
     let _ = crate::commands::proxy::reload_proxy_accounts(proxy_state).await;
@@ -1007,6 +971,7 @@ fn validate_user_json_path(path: &str, must_exist: bool) -> Result<PathBuf, Stri
 }
 
 /// 保存文本文件 (绕过前端 Scope 限制)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
     let path = validate_user_json_path(&path, false)?;
@@ -1014,6 +979,7 @@ pub async fn save_text_file(path: String, content: String) -> Result<(), String>
 }
 
 /// 读取文本文件 (绕过前端 Scope 限制)
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn read_text_file(path: String) -> Result<String, String> {
     let path = validate_user_json_path(&path, true)?;
@@ -1021,62 +987,36 @@ pub async fn read_text_file(path: String) -> Result<String, String> {
 }
 
 /// 清理日志缓存
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_log_cache() -> Result<(), String> {
-    modules::logger::clear_logs()
+    modules::account_ops::clear_log_cache()
 }
 
 /// 清理 Antigravity 应用缓存
 /// 用于解决登录失败、版本验证错误等问题
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_antigravity_cache() -> Result<modules::cache::ClearResult, String> {
-    modules::cache::clear_antigravity_cache(None)
+    modules::account_ops::clear_antigravity_cache()
 }
 
 /// 获取 Antigravity 缓存路径列表（用于预览）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_antigravity_cache_paths() -> Result<Vec<String>, String> {
-    Ok(modules::cache::get_existing_cache_paths()
-        .into_iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect())
+    modules::account_ops::get_antigravity_cache_paths()
 }
 
 /// 打开数据目录
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn open_data_folder() -> Result<(), String> {
-    let path = modules::account::get_data_dir()?;
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use crate::utils::command::CommandExtWrapper;
-        std::process::Command::new("explorer")
-            .creation_flags_windows()
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    Ok(())
+    modules::account_ops::open_data_folder()
 }
 
 /// 获取数据目录绝对路径
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_data_dir_path() -> Result<String, String> {
     let path = modules::account::get_data_dir()?;
@@ -1084,6 +1024,7 @@ pub async fn get_data_dir_path() -> Result<String, String> {
 }
 
 /// 内部失败日志当日文件路径（按天滚动 + 容量滑动窗口）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_internal_error_log_path() -> Result<String, String> {
     let path = modules::logger::internal_error_log_path()?;
@@ -1091,6 +1032,7 @@ pub async fn get_internal_error_log_path() -> Result<String, String> {
 }
 
 /// 内部失败日志当前占用字节数（error.log*）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_internal_error_log_disk_size() -> Result<u64, String> {
     tokio::task::spawn_blocking(modules::logger::internal_error_log_disk_size)
@@ -1099,11 +1041,12 @@ pub async fn get_internal_error_log_disk_size() -> Result<u64, String> {
 }
 
 /// 选择并迁移数据目录（指针写在家目录，删除旧目录后下次启动仍能找到）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn set_data_dir(
     path: String,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
-    cf_state: tauri::State<'_, crate::commands::cloudflared::CloudflaredState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
+    cf_state: tauri::State<'_, crate::runtime::cloudflared::CloudflaredState>,
 ) -> Result<String, String> {
     {
         let instance_running = proxy_state.instance.read().await.is_some();
@@ -1161,6 +1104,7 @@ fn copy_dir_all_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::
 }
 
 /// 迁移全量数据目录到新路径
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn migrate_data_dir(new_path: String, clean_source: bool) -> Result<(), String> {
     let source_dir = modules::account::get_data_dir()?;
@@ -1222,7 +1166,9 @@ pub async fn migrate_data_dir(new_path: String, clean_source: bool) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 /// 显示主窗口。登录项的免打扰启动只跳过这一次自动显示。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
     if crate::modules::startup_quiet::take() {
@@ -1237,7 +1183,9 @@ pub async fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 /// 从迷你悬浮窗或其他入口原子化安全切换回主控制台窗口
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn switch_to_main_window(app: tauri::AppHandle) -> Result<(), String> {
     // 统一调度到操作系统主线程执行窗口唤起与收起，消除跨线程 AppKit/Win32 冲突与 0-可见窗口悬空死锁 (Fixes #3744)
@@ -1253,7 +1201,9 @@ pub async fn switch_to_main_window(app: tauri::AppHandle) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 /// 呼出/切换迷你悬浮窗（从主控制台导航栏或其他入口调用）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn show_mini_view(app: tauri::AppHandle) -> Result<(), String> {
     let app_handle = app.clone();
@@ -1263,7 +1213,9 @@ pub async fn show_mini_view(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 /// 设置窗口主题（用于同步 Windows 标题栏按钮颜色）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
@@ -1286,27 +1238,14 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 }
 
 /// 获取 Antigravity 可执行文件路径
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_antigravity_path(bypass_config: Option<bool>) -> Result<String, String> {
-    // 1. 优先从配置查询 (除非明确要求绕过)
-    if bypass_config != Some(true) {
-        if let Ok(config) = crate::modules::config::load_app_config() {
-            if let Some(path) = config.antigravity_executable {
-                if std::path::Path::new(&path).exists() {
-                    return Ok(path);
-                }
-            }
-        }
-    }
-
-    // 2. 执行实时探测
-    match crate::modules::process::get_antigravity_executable_path(None) {
-        Some(path) => Ok(path.to_string_lossy().to_string()),
-        None => Err("未找到 Antigravity 安装路径".to_string()),
-    }
+    modules::account_ops::get_antigravity_path(bypass_config)
 }
 
 /// 获取 Antigravity CLI (agy) 可执行文件路径
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_antigravity_cli_path(bypass_config: Option<bool>) -> Result<String, String> {
     // 1. 优先从配置查询 (除非明确要求绕过)
@@ -1328,12 +1267,10 @@ pub async fn get_antigravity_cli_path(bypass_config: Option<bool>) -> Result<Str
 }
 
 /// 获取 Antigravity 启动参数
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_antigravity_args() -> Result<Vec<String>, String> {
-    match crate::modules::process::get_args_from_running_process(None) {
-        Some(args) => Ok(args),
-        None => Err("未找到正在运行的 Antigravity 进程".to_string()),
-    }
+    modules::account_ops::get_antigravity_args()
 }
 
 /// 检测更新响应结构
@@ -1341,6 +1278,7 @@ pub use crate::modules::update_checker::UpdateInfo;
 
 #[derive(serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+#[cfg(feature = "desktop")]
 pub struct NativeUpdateMetadata {
     pub rid: tauri::ResourceId,
     pub current_version: String,
@@ -1351,6 +1289,7 @@ pub struct NativeUpdateMetadata {
 }
 
 /// 检测 GitHub releases 更新（支持可选显式指定更新通道）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_for_updates(
     channel: Option<crate::modules::update_checker::UpdateChannel>,
@@ -1366,7 +1305,9 @@ pub async fn check_for_updates(
     }
 }
 
+#[cfg(feature = "desktop")]
 /// 基于动态通道和端点进行原生更新检查，支持预发布版 (Beta) 与正式版自动更新分离
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_native_update<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -1454,6 +1395,7 @@ pub async fn check_native_update<R: tauri::Runtime>(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn should_check_updates() -> Result<bool, String> {
     let settings = crate::modules::update_checker::load_update_settings()?;
@@ -1462,12 +1404,14 @@ pub async fn should_check_updates() -> Result<bool, String> {
     ))
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_last_check_time() -> Result<(), String> {
     crate::modules::update_checker::update_last_check_time()
 }
 
 /// 检测是否通过 Homebrew Cask 安装
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_homebrew_installation() -> Result<bool, String> {
     Ok(crate::modules::update_checker::is_homebrew_installed())
@@ -1476,12 +1420,14 @@ pub async fn check_homebrew_installation() -> Result<bool, String> {
 /// 检测是否以 AppImage 方式运行（Linux 专用）
 /// Tauri 的原生更新器在 Linux 上只支持 AppImage，
 /// RPM/DEB 安装的用户不应触发原生自动更新以避免 ENOEXEC 错误。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn check_appimage_installation() -> Result<bool, String> {
     Ok(crate::modules::update_checker::is_appimage_running())
 }
 
 /// 通过 Homebrew Cask 升级应用
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn brew_upgrade_cask() -> Result<String, String> {
     modules::logger::log_info("收到前端触发的 Homebrew 升级请求");
@@ -1489,6 +1435,7 @@ pub async fn brew_upgrade_cask() -> Result<String, String> {
 }
 
 /// 获取更新设置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_update_settings() -> Result<crate::modules::update_checker::UpdateSettings, String>
 {
@@ -1496,6 +1443,7 @@ pub async fn get_update_settings() -> Result<crate::modules::update_checker::Upd
 }
 
 /// 保存更新设置（局部更新：仅覆盖传入字段）
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn save_update_settings(
     settings: crate::modules::update_checker::UpdateSettingsPatch,
@@ -1504,10 +1452,11 @@ pub async fn save_update_settings(
 }
 
 /// 切换账号的反代禁用状态
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn toggle_proxy_status(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
     enable: bool,
     reason: Option<String>,
@@ -1553,16 +1502,17 @@ pub async fn toggle_proxy_status(
     }
 
     // 5. 更新托盘菜单
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     Ok(())
 }
 
 /// 清除账号的 403 系统锁及模型级冻结状态并同步内存池
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn clear_account_forbidden(
     app: tauri::AppHandle,
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
 ) -> Result<(), String> {
     modules::logger::log_info(&format!("清除账号 403 锁定: {}", account_id));
@@ -1579,27 +1529,30 @@ pub async fn clear_account_forbidden(
     }
 
     // 3. 更新托盘菜单
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 
     Ok(())
 }
 
 /// 预热所有可用账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn warm_up_all_accounts() -> Result<String, String> {
     modules::quota::warm_up_all_accounts().await
 }
 
 /// 预热指定账号
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn warm_up_account(account_id: String) -> Result<String, String> {
     modules::quota::warm_up_account(&account_id).await
 }
 
 /// Save account priority and apply it to the running proxy.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_account_priority(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
     priority: u8,
     model_priorities: Option<std::collections::HashMap<String, u8>>,
@@ -1624,9 +1577,10 @@ pub async fn update_account_priority(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_account_project_id(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
@@ -1637,9 +1591,10 @@ pub async fn update_account_project_id(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn auto_fetch_account_project_id(
-    proxy_state: tauri::State<'_, crate::commands::proxy::ProxyServiceState>,
+    proxy_state: tauri::State<'_, crate::runtime::proxy::state::ProxyServiceState>,
     account_id: String,
 ) -> Result<String, String> {
     let pid = modules::account::auto_fetch_account_project_id(&account_id).await?;
@@ -1650,58 +1605,10 @@ pub async fn auto_fetch_account_project_id(
 }
 
 /// 更新账号自定义标签
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn update_account_label(account_id: String, label: String) -> Result<(), String> {
-    // 验证标签长度（按字符数计算，支持中文）
-    if label.chars().count() > 15 {
-        return Err("标签长度不能超过15个字符".to_string());
-    }
-
-    modules::logger::log_info(&format!(
-        "更新账号标签: {} -> {:?}",
-        account_id,
-        if label.is_empty() { "无" } else { &label }
-    ));
-
-    // 1. 读取账号文件
-    let data_dir = modules::account::get_data_dir()?;
-    let account_path = data_dir
-        .join("accounts")
-        .join(format!("{}.json", account_id));
-
-    if !account_path.exists() {
-        return Err(format!("账号文件不存在: {}", account_id));
-    }
-
-    let content =
-        std::fs::read_to_string(&account_path).map_err(|e| format!("读取账号文件失败: {}", e))?;
-
-    let mut account_json: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| format!("解析账号文件失败: {}", e))?;
-
-    // 2. 更新 custom_label 字段
-    if label.is_empty() {
-        account_json["custom_label"] = serde_json::Value::Null;
-    } else {
-        account_json["custom_label"] = serde_json::Value::String(label.clone());
-    }
-
-    // 3. 保存到磁盘
-    let json_str = serde_json::to_string_pretty(&account_json)
-        .map_err(|e| format!("序列化账号数据失败: {}", e))?;
-    std::fs::write(&account_path, json_str).map_err(|e| format!("写入账号文件失败: {}", e))?;
-
-    modules::logger::log_info(&format!(
-        "账号标签已更新: {} ({})",
-        account_id,
-        if label.is_empty() {
-            "已清除".to_string()
-        } else {
-            label
-        }
-    ));
-
-    Ok(())
+    modules::account_ops::update_account_label(&account_id, &label)
 }
 
 // ============================================================================
@@ -1709,12 +1616,14 @@ pub async fn update_account_label(account_id: String, label: String) -> Result<(
 // ============================================================================
 
 /// 获取 HTTP API 设置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_http_api_settings() -> Result<crate::modules::http_api::HttpApiSettings, String> {
     crate::modules::http_api::load_settings()
 }
 
 /// 保存 HTTP API 设置
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn save_http_api_settings(
     settings: crate::modules::http_api::HttpApiSettings,
@@ -1728,6 +1637,7 @@ pub async fn save_http_api_settings(
 
 pub use crate::modules::token_stats::{AccountTokenStats, TokenStatsAggregated, TokenStatsSummary};
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_minute(
     minutes: i64,
@@ -1736,31 +1646,37 @@ pub async fn get_token_stats_minute(
     crate::modules::token_stats::get_minute_stats(minutes, step_minutes)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_hourly(hours: i64) -> Result<Vec<TokenStatsAggregated>, String> {
     crate::modules::token_stats::get_hourly_stats(hours)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_daily(days: i64) -> Result<Vec<TokenStatsAggregated>, String> {
     crate::modules::token_stats::get_daily_stats(days)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_weekly(weeks: i64) -> Result<Vec<TokenStatsAggregated>, String> {
     crate::modules::token_stats::get_weekly_stats(weeks)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_by_account(hours: i64) -> Result<Vec<AccountTokenStats>, String> {
     crate::modules::token_stats::get_account_stats(hours)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_summary(hours: i64) -> Result<TokenStatsSummary, String> {
     crate::modules::token_stats::get_summary_stats(hours)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_by_model(
     hours: i64,
@@ -1769,6 +1685,7 @@ pub async fn get_token_stats_by_model(
     crate::modules::token_stats::get_model_stats(hours, view_mode.as_deref())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_model_trend_minute(
     minutes: i64,
@@ -1778,6 +1695,7 @@ pub async fn get_token_stats_model_trend_minute(
     crate::modules::token_stats::get_model_trend_minute(minutes, step_minutes, view_mode.as_deref())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_model_trend_hourly(
     hours: i64,
@@ -1786,6 +1704,7 @@ pub async fn get_token_stats_model_trend_hourly(
     crate::modules::token_stats::get_model_trend_hourly(hours, view_mode.as_deref())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_model_trend_daily(
     days: i64,
@@ -1794,6 +1713,7 @@ pub async fn get_token_stats_model_trend_daily(
     crate::modules::token_stats::get_model_trend_daily(days, view_mode.as_deref())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_account_trend_minute(
     minutes: i64,
@@ -1802,6 +1722,7 @@ pub async fn get_token_stats_account_trend_minute(
     crate::modules::token_stats::get_account_trend_minute(minutes, step_minutes)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_account_trend_hourly(
     hours: i64,
@@ -1809,6 +1730,7 @@ pub async fn get_token_stats_account_trend_hourly(
     crate::modules::token_stats::get_account_trend_hourly(hours)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_token_stats_account_trend_daily(
     days: i64,
@@ -1816,6 +1738,7 @@ pub async fn get_token_stats_account_trend_daily(
     crate::modules::token_stats::get_account_trend_daily(days)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn query_transit_info(url: String, key: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
@@ -1841,7 +1764,9 @@ pub async fn query_transit_info(url: String, key: String) -> Result<String, Stri
     }
 }
 
+#[cfg(feature = "desktop")]
 /// 优雅关闭网关服务并退出应用
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "linux")]
@@ -1851,8 +1776,8 @@ pub async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn(async move {
         tracing::info!("[Command] 退出应用触发，开始全面清理服务与端口...");
 
-        let state = app.state::<crate::commands::proxy::ProxyServiceState>();
-        let cf_state = app.state::<crate::commands::cloudflared::CloudflaredState>();
+        let state = app.state::<crate::runtime::proxy::state::ProxyServiceState>();
+        let cf_state = app.state::<crate::runtime::cloudflared::CloudflaredState>();
 
         // 1. 终止 cloudflared 隧道子进程
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), cf_state.stop()).await;
@@ -1897,31 +1822,36 @@ pub async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_mini_view_pinned(pinned: bool) {
     crate::modules::tray::set_mini_view_pinned(pinned);
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn is_mini_view_pinned() -> bool {
     crate::modules::tray::is_mini_view_pinned()
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_mini_view_active(active: bool) {
     crate::modules::tray::set_mini_view_active(active);
 }
 
 /// 安全收起/关闭迷你悬浮窗
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn hide_mini_view(app: tauri::AppHandle) {
     crate::modules::tray::hide_mini_window(&app);
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn update_tray_for_account(app: tauri::AppHandle, account_id: Option<String>) {
     crate::modules::tray::set_tray_selected_account_id(account_id);
-    crate::modules::tray::update_tray_menus(&app);
+    crate::runtime::events::emit_empty("tray://refresh")(&app);
 }
 
 #[cfg(test)]

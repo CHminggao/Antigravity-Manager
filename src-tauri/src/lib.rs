@@ -8,18 +8,27 @@ mod linux_graphics;
 pub mod models;
 pub mod modules;
 pub mod proxy; // Proxy service module
+pub mod runtime; // Headless / Desktop 共用的运行时编排层
 pub mod utils;
 
+#[cfg(feature = "desktop")]
 use modules::logger;
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use tauri::Manager;
-use tracing::{error, info, warn};
+#[cfg(feature = "desktop")]
+use tracing::error;
+#[allow(unused_imports)]
+use tracing::{info, warn};
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy)]
 struct AppRuntimeFlags {
     tray_enabled: bool,
 }
 
+#[cfg(feature = "desktop")]
 fn env_flag_enabled(name: &str) -> bool {
     std::env::var(name)
         .map(|v| {
@@ -31,6 +40,7 @@ fn env_flag_enabled(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(target_os = "linux")]
 fn is_wayland_session() -> bool {
     std::env::var("WAYLAND_DISPLAY")
@@ -41,6 +51,7 @@ fn is_wayland_session() -> bool {
             .unwrap_or(false)
 }
 
+#[cfg(feature = "desktop")]
 fn should_enable_tray() -> bool {
     if env_flag_enabled("ANTIGRAVITY_DISABLE_TRAY") {
         info!("Tray disabled by ANTIGRAVITY_DISABLE_TRAY");
@@ -79,6 +90,7 @@ fn should_enable_tray() -> bool {
 
 /// Login-item launches or shortcut flags pass `--minimized`, `--silent`, `--hidden`, or `-s`.
 /// Quiet startup applies only to that launch.
+#[cfg(feature = "desktop")]
 fn apply_login_launch_policy(app: &tauri::App) {
     let launched_by_login = std::env::args().any(|arg| {
         let lower = arg.to_lowercase();
@@ -129,205 +141,7 @@ fn apply_login_launch_policy(app: &tauri::App) {
     }
 }
 
-/// Run headless server with optional port, host, and web UI toggles
-pub async fn run_headless_server(
-    port_override: Option<u16>,
-    host_override: Option<String>,
-    disable_web_override: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // If disable_web_override is explicitly true, set ABV_DISABLE_WEB env
-    if disable_web_override {
-        std::env::set_var("ABV_DISABLE_WEB", "1");
-    }
-
-    // Initialize logger
-    logger::init_logger();
-
-    // Initialize databases
-    if let Err(e) = modules::token_stats::init_db() {
-        error!("Failed to initialize token stats database: {}", e);
-    }
-    if let Err(e) = modules::security_db::init_db() {
-        error!("Failed to initialize security database: {}", e);
-    }
-    if let Err(e) = modules::user_token_db::init_db() {
-        error!("Failed to initialize user token database: {}", e);
-    }
-
-    info!("Starting in HEADLESS mode...");
-
-    let proxy_state = commands::proxy::ProxyServiceState::new();
-    let cf_state = Arc::new(commands::cloudflared::CloudflaredState::new());
-
-    // Load config
-    let mut config = modules::config::load_app_config().unwrap_or_default();
-    let mut modified = false;
-
-    if let Some(port) = port_override {
-        config.proxy.port = port;
-        modified = true;
-    }
-
-    if let Some(host) = host_override {
-        if host == "127.0.0.1" || host == "localhost" {
-            config.proxy.allow_lan_access = false;
-        } else {
-            config.proxy.allow_lan_access = true;
-        }
-        modified = true;
-    } else {
-        // Headless/docker 默认允许 LAN 访问（绑定 0.0.0.0）
-        // 若设置 ABV_BIND_LOCAL_ONLY，则仅绑定 127.0.0.1
-        let bind_local_only = std::env::var("ABV_BIND_LOCAL_ONLY")
-            .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(false);
-        if bind_local_only {
-            config.proxy.allow_lan_access = false;
-            modified = true;
-        } else {
-            config.proxy.allow_lan_access = true;
-        }
-    }
-
-    // Force auth mode to AllExceptHealth in headless mode if it's Off or Auto
-    if matches!(
-        config.proxy.auth_mode,
-        crate::proxy::ProxyAuthMode::Off | crate::proxy::ProxyAuthMode::Auto
-    ) {
-        info!("Headless mode: Forcing auth_mode to AllExceptHealth for Web UI security");
-        config.proxy.auth_mode = crate::proxy::ProxyAuthMode::AllExceptHealth;
-        modified = true;
-    }
-
-    // Support API Key override from env
-    let env_key = std::env::var("ABV_API_KEY")
-        .or_else(|_| std::env::var("API_KEY"))
-        .ok();
-    if let Some(key) = env_key {
-        if !key.trim().is_empty() {
-            info!("Using API Key from environment variable");
-            config.proxy.api_key = key;
-            modified = true;
-        }
-    }
-
-    // Support Web UI Password override from env
-    let env_web_password = std::env::var("ABV_WEB_PASSWORD")
-        .or_else(|_| std::env::var("WEB_PASSWORD"))
-        .ok();
-    if let Some(pwd) = env_web_password {
-        if !pwd.trim().is_empty() {
-            info!("Using Web UI Password from environment variable");
-            config.proxy.admin_password = Some(pwd);
-            modified = true;
-        }
-    }
-
-    // Support Auth Mode override from env
-    let env_auth_mode = std::env::var("ABV_AUTH_MODE")
-        .or_else(|_| std::env::var("AUTH_MODE"))
-        .ok();
-    if let Some(mode_str) = env_auth_mode {
-        let mode = match mode_str.to_lowercase().as_str() {
-            "off" => Some(crate::proxy::ProxyAuthMode::Off),
-            "strict" => Some(crate::proxy::ProxyAuthMode::Strict),
-            "all_except_health" => Some(crate::proxy::ProxyAuthMode::AllExceptHealth),
-            "auto" => Some(crate::proxy::ProxyAuthMode::Auto),
-            _ => {
-                warn!("Invalid AUTH_MODE: {}, ignoring", mode_str);
-                None
-            }
-        };
-        if let Some(m) = mode {
-            info!("Using Auth Mode from environment variable: {:?}", m);
-            config.proxy.auth_mode = m;
-            modified = true;
-        }
-    }
-
-    let is_web_disabled = std::env::var("ABV_DISABLE_WEB")
-        .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
-
-    info!("--------------------------------------------------");
-    info!("🚀 Headless mode proxy service starting...");
-    info!("📍 Port: {}", config.proxy.port);
-    info!(
-        "🔑 Current API Key: {}",
-        credential_state(&config.proxy.api_key)
-    );
-    if is_web_disabled {
-        info!("🌐 Web UI: Disabled (--no-web pure proxy mode)");
-    } else {
-        if let Some(ref pwd) = config.proxy.admin_password {
-            info!("🔐 Web UI Password: {}", credential_state(pwd));
-        } else {
-            info!("🔐 Web UI Password: (Same as API Key)");
-        }
-        info!(
-            "💡 Tips: Access Web UI at http://127.0.0.1:{}",
-            config.proxy.port
-        );
-    }
-    info!(
-        "🤖 API Endpoints: http://127.0.0.1:{}/v1",
-        config.proxy.port
-    );
-    info!("--------------------------------------------------");
-
-    if modified {
-        if let Err(e) = modules::config::save_app_config(&config) {
-            error!("Failed to persist environment overrides: {}", e);
-        } else {
-            info!("Environment overrides persisted to gui_config.json");
-        }
-    }
-
-    crate::modules::hub_version::update_hub_fingerprint(
-        config.proxy.hub_version.as_deref(),
-        config.proxy.hub_cl.as_deref(),
-    );
-
-    // Start proxy service
-    if let Err(e) = commands::proxy::internal_start_proxy_service(
-        config.proxy,
-        &proxy_state,
-        crate::modules::integration::SystemManager::Headless,
-        cf_state.clone(),
-    )
-    .await
-    {
-        error!("Failed to start proxy service in headless mode: {}", e);
-        return Err(e.into());
-    }
-
-    info!("Headless proxy service is running.");
-
-    // Start smart scheduler for 7-day weekly reset warmup
-    modules::scheduler::start_scheduler(None, proxy_state.clone());
-    info!("Smart scheduler (7-Day Weekly Reset Warmup) started in headless mode.");
-
-    // Start background auto-refresh scheduler for periodic quota maintenance in headless mode (Fixes #3958)
-    modules::auto_refresh::start_auto_refresh(None, proxy_state.clone());
-    info!("Background auto-refresh scheduler started in headless mode.");
-
-    // 账号在 internal_start_proxy_service 中已完成加载，异步刷新一次全量配额
-    modules::startup_refresh::spawn_startup_quota_refresh(None, proxy_state.clone());
-
-    // Wait for Ctrl-C
-    tokio::signal::ctrl_c().await.ok();
-    info!("Headless mode shutting down");
-    Ok(())
-}
-
-fn credential_state(value: &str) -> &'static str {
-    if value.trim().is_empty() {
-        "not set"
-    } else {
-        "set"
-    }
-}
-
+#[cfg(feature = "desktop")]
 #[cfg(target_os = "linux")]
 fn nvidia_proprietary_loaded() -> bool {
     std::path::Path::new("/dev/nvidia0").exists()
@@ -335,6 +149,7 @@ fn nvidia_proprietary_loaded() -> bool {
         || std::path::Path::new("/sys/module/nvidia").exists()
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(target_os = "linux")]
 fn configure_linux_graphics() {
     // 确保 GLib 在未设置 G_MESSAGES_DEBUG 时不过滤底层 Gdk/Gtk 的 debug 日志
@@ -421,6 +236,7 @@ fn configure_linux_graphics() {
     }
 }
 
+#[cfg(feature = "desktop")]
 /// Increase file descriptor limit on Unix (macOS/Linux) to prevent "Too many open files" errors
 #[cfg(unix)]
 fn increase_nofile_limit() {
@@ -450,6 +266,7 @@ fn increase_nofile_limit() {
     }
 }
 
+#[cfg(feature = "desktop")]
 /// Windows FFI calls to disable Efficiency Mode (EcoQoS / Power Throttling)
 /// to prevent background freezes when minimized/hidden.
 #[cfg(target_os = "windows")]
@@ -506,11 +323,13 @@ mod windows_api {
 }
 
 // Test command
+#[cfg(feature = "desktop")]
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(not(target_os = "android"))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -567,13 +386,13 @@ pub fn run() {
         error!("Failed to initialize user token database: {}", e);
     }
 
+    // Headless 不再是 Desktop 的一个参数分支：它由独立的 `antigravity-server` 二进制
+    // （`runtime::server`，纯 Tokio，不链接 Tauri）提供。
     if is_headless {
-        let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-        if let Err(e) = rt.block_on(run_headless_server(None, None, false)) {
-            error!("Headless server exited with error: {}", e);
-            std::process::exit(1);
-        }
-        return;
+        eprintln!(
+            "[Antigravity] `--headless` 已从桌面端移除。请使用独立的 antigravity-server 二进制运行 Headless 服务。"
+        );
+        std::process::exit(2);
     }
 
     let tray_enabled = should_enable_tray();
@@ -616,14 +435,17 @@ pub fn run() {
                 let _ = modules::lightweight::exit_lightweight_mode(app);
             }
         }))
-        .manage(commands::proxy::ProxyServiceState::new())
-        .manage(commands::cloudflared::CloudflaredState::new())
+        .manage(crate::runtime::proxy::state::ProxyServiceState::new())
+        .manage(crate::runtime::cloudflared::CloudflaredState::new())
         .manage(AppRuntimeFlags { tray_enabled })
         .setup(|app| {
             info!("Setup starting...");
 
-            // Initialize log bridge with app handle for debug console
-            modules::log_bridge::init_log_bridge(app.handle().clone());
+            // 注册 Tauri 事件接收端：此后 `runtime::events::emit` 才真正推送到前端
+            crate::runtime::events::init_tauri_sink(app.handle().clone());
+
+            // Initialize log bridge (事件接收端已在下方注册)
+            modules::log_bridge::init_log_bridge();
 
             // 为主窗口显式设置应用图标（强制触发 Win32 WM_SETICON，防止透明/覆盖标题栏窗口在任务栏丢失图标）
             #[cfg(not(target_os = "macos"))]
@@ -684,13 +506,13 @@ pub fn run() {
                         config.proxy.hub_version.as_deref(),
                         config.proxy.hub_cl.as_deref(),
                     );
-                    let state = handle.state::<commands::proxy::ProxyServiceState>();
-                    let cf_state = handle.state::<commands::cloudflared::CloudflaredState>();
+                    let state = handle.state::<crate::runtime::proxy::state::ProxyServiceState>();
+                    let cf_state = handle.state::<crate::runtime::cloudflared::CloudflaredState>();
                     let integration =
                         crate::modules::integration::SystemManager::Desktop(handle.clone());
 
                     // 1. 确保管理后台开启
-                    if let Err(e) = commands::proxy::ensure_admin_server(
+                    if let Err(e) = crate::runtime::proxy::service::ensure_admin_server(
                         config.proxy.clone(),
                         &state,
                         integration.clone(),
@@ -708,7 +530,7 @@ pub fn run() {
 
                     // 2. 自动启动转发逻辑
                     if config.proxy.auto_start {
-                        if let Err(e) = commands::proxy::internal_start_proxy_service(
+                        if let Err(e) = crate::runtime::proxy::service::internal_start_proxy_service(
                             config.proxy,
                             &state,
                             integration,
@@ -724,10 +546,7 @@ pub fn run() {
 
                     // 3. 账号加载与代理启动就绪后，异步刷新一次全量配额
                     //    由 startup_refresh 配置开关控制，单进程仅触发一次，避免启动阶段全量轰炸
-                    modules::startup_refresh::spawn_startup_quota_refresh(
-                        Some(handle.clone()),
-                        state.inner().clone(),
-                    );
+                    modules::startup_refresh::spawn_startup_quota_refresh(state.inner().clone());
                 } else {
                     // 配置加载失败不能再被静默吞掉：否则重启后“服务没起来”时无任何痕迹可查。
                     error!(
@@ -738,12 +557,14 @@ pub fn run() {
             });
 
             // Start smart scheduler for 7-day weekly reset warmup
-            let scheduler_state = app.handle().state::<commands::proxy::ProxyServiceState>();
-            modules::scheduler::start_scheduler(Some(app.handle().clone()), scheduler_state.inner().clone());
+            let scheduler_state = app
+                .handle()
+                .state::<crate::runtime::proxy::state::ProxyServiceState>();
+            modules::scheduler::start_scheduler(scheduler_state.inner().clone());
             info!("Smart scheduler (7-Day Weekly Reset Warmup) initialized.");
 
             // Start background auto-refresh scheduler (Fixes #3958)
-            modules::auto_refresh::start_auto_refresh(Some(app.handle().clone()), scheduler_state.inner().clone());
+            modules::auto_refresh::start_auto_refresh(scheduler_state.inner().clone());
             info!("Background auto-refresh scheduler initialized.");
 
             // [PHASE 1] 已整合至 Axum 端口 (8045)，不再单独启动 19527 端口
@@ -1096,9 +917,9 @@ pub fn run() {
                     // 尽力把签名缓存队列刷入 SQLite，避免直接退出丢失最近写入。
                     crate::proxy::signature_cache::flush_on_exit();
                     if let Some(state) =
-                        app_handle.try_state::<crate::commands::proxy::ProxyServiceState>()
+                        app_handle.try_state::<crate::runtime::proxy::state::ProxyServiceState>()
                     {
-                        let cf_state = app_handle.try_state::<crate::commands::cloudflared::CloudflaredState>();
+                        let cf_state = app_handle.try_state::<crate::runtime::cloudflared::CloudflaredState>();
                         tauri::async_runtime::block_on(async {
                             // 1. 停止 cloudflared 隧道
                             if let Some(cf) = cf_state {
@@ -1136,6 +957,7 @@ pub fn run() {
         });
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(unix)]
 fn ensure_cli_symlinks() {
     if let (Some(home), Ok(current_exe)) = (dirs::home_dir(), std::env::current_exe()) {
@@ -1152,5 +974,6 @@ fn ensure_cli_symlinks() {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(not(unix))]
 fn ensure_cli_symlinks() {}

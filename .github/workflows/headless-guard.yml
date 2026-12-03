@@ -1,0 +1,41 @@
+name: headless-guard
+
+# 上游同步后的快速守卫：不编译 Rust（BoringSSL 编译约 20 分钟），
+# 只做依赖解析 + 门控标注检查，几十秒内给出结论。
+# 目的：防止 merge upstream 后 headless 依赖被污染、镜像体积无声反弹。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: 门控标注检查
+        run: node scripts/gate-desktop-cmds.mjs --check
+
+      - name: headless 依赖纯净性
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          FORBIDDEN='tauri|gtk|webkit|javascriptcore|libsoup|rsvg|appindicator'
+          HITS=$(cargo tree --no-default-features --features headless | grep -Ei "$FORBIDDEN" | grep -v '^antigravity-tools' || true)
+          if [ -n "$HITS" ]; then
+            echo "::error::headless 依赖树出现桌面栈："
+            echo "$HITS"
+            echo "修复：新增依赖改为 optional=true 并挂到 desktop feature"
+            exit 1
+          fi
+          if cargo tree --no-default-features --features headless -i tauri >/dev/null 2>&1; then
+            echo "::error::tauri 仍在 headless 依赖图中"
+            exit 1
+          fi
+          echo "headless 依赖干净"

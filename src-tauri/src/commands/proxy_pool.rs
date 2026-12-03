@@ -1,8 +1,12 @@
-use crate::commands::proxy::ProxyServiceState;
+#[cfg(feature = "desktop")]
+use crate::runtime::proxy::state::ProxyServiceState;
+#[cfg(feature = "desktop")]
 use std::collections::HashMap;
+#[cfg(feature = "desktop")]
 use tauri::State;
 
 /// Bind an account to a specific proxy
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn bind_account_proxy(
     state: State<'_, ProxyServiceState>,
@@ -23,6 +27,7 @@ pub async fn bind_account_proxy(
 }
 
 /// Unbind an account from its proxy
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn unbind_account_proxy(
     state: State<'_, ProxyServiceState>,
@@ -42,6 +47,7 @@ pub async fn unbind_account_proxy(
 }
 
 /// Get the proxy binding for a specific account
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_account_proxy_binding(
     state: State<'_, ProxyServiceState>,
@@ -55,6 +61,7 @@ pub async fn get_account_proxy_binding(
 }
 
 /// Get all account proxy bindings
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_all_account_bindings(
     state: State<'_, ProxyServiceState>,

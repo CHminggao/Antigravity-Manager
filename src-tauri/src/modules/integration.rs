@@ -74,6 +74,7 @@ pub fn resolve_effective_target(
 }
 
 /// 桌面版实现：包含完整的进程控制 and UI 同步
+#[cfg(feature = "desktop")]
 pub struct DesktopIntegration {
     pub app_handle: tauri::AppHandle,
 }
@@ -311,6 +312,7 @@ fn apply_account_credentials(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 impl SystemIntegration for DesktopIntegration {
     async fn on_account_switch(
         &self,
@@ -1749,6 +1751,7 @@ impl SystemIntegration for CliIntegration {
 /// 系统集成管理器：替代 Arc<dyn SystemIntegration> 以解决 async trait 的 dyn 兼容性问题
 #[derive(Clone)]
 pub enum SystemManager {
+    #[cfg(feature = "desktop")]
     Desktop(tauri::AppHandle),
     Headless,
     Cli,
@@ -1761,6 +1764,7 @@ impl SystemManager {
         target_ide: Option<&str>,
     ) -> Result<(), String> {
         match self {
+            #[cfg(feature = "desktop")]
             SystemManager::Desktop(handle) => {
                 let integration = DesktopIntegration {
                     app_handle: handle.clone(),
@@ -1779,6 +1783,7 @@ impl SystemManager {
     }
 
     pub fn update_tray(&self) {
+        #[cfg(feature = "desktop")]
         if let SystemManager::Desktop(handle) = self {
             let integration = DesktopIntegration {
                 app_handle: handle.clone(),
@@ -1789,6 +1794,7 @@ impl SystemManager {
 
     pub fn show_notification(&self, title: &str, body: &str) {
         match self {
+            #[cfg(feature = "desktop")]
             SystemManager::Desktop(handle) => {
                 let integration = DesktopIntegration {
                     app_handle: handle.clone(),

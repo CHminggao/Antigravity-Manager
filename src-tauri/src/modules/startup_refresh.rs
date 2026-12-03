@@ -21,15 +21,12 @@ const ACCOUNT_READY_POLL_INTERVAL: Duration = Duration::from_secs(2);
 static STARTUP_REFRESH_TRIGGERED: AtomicBool = AtomicBool::new(false);
 
 /// 在后台等待账号加载就绪，然后异步刷新一次全部账号配额。
-pub fn spawn_startup_quota_refresh(
-    app_handle: Option<tauri::AppHandle>,
-    proxy_state: crate::commands::proxy::ProxyServiceState,
-) {
+pub fn spawn_startup_quota_refresh(proxy_state: crate::runtime::proxy::state::ProxyServiceState) {
     if STARTUP_REFRESH_TRIGGERED.swap(true, Ordering::SeqCst) {
         return;
     }
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         let app_config = match config::load_app_config() {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -84,7 +81,12 @@ pub fn spawn_startup_quota_refresh(
             account_count
         ));
 
-        match crate::commands::refresh_all_quotas_internal(&proxy_state, app_handle).await {
+        match crate::modules::quota_refresh::refresh_all_quotas_internal(
+            &proxy_state,
+            &crate::modules::integration::SystemManager::Headless,
+        )
+        .await
+        {
             Ok(stats) => logger::log_info(&format!(
                 "[StartupRefresh] Startup quota refresh completed: {}/{} success, {} failed",
                 stats.success, stats.total, stats.failed

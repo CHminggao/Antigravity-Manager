@@ -1,4 +1,6 @@
 # --- Frontend Build Stage ---
+# 前端 dist 不再参与 Rust 编译（Headless 构建不执行 tauri_build::build()，
+# 也不再 include 前端资源），这里只负责产出运行期静态资源。
 FROM node:20-slim AS frontend-builder
 ARG USE_MIRROR=auto
 WORKDIR /app
@@ -21,6 +23,7 @@ COPY src-tauri/icons ./src-tauri/icons
 RUN npm run build
 
 # --- Backend Build Stage ---
+# 只编译 antigravity-server（headless），不需要 GTK / WebKit / AppIndicator 开发包。
 FROM rust:1-slim-bookworm AS backend-builder
 ARG USE_MIRROR=auto
 
@@ -33,20 +36,15 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
     echo "Using default APT sources..."; \
     fi
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y \
+# 编译期依赖：boring-sys2 (BoringSSL) 需要 cmake + go + clang；
+# rusqlite 用 bundled feature 自带 SQLite，无需 libsqlite3-dev。
+RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     build-essential \
     curl \
     wget \
     file \
     libssl-dev \
-    libgtk-3-dev \
-    libwebkit2gtk-4.1-dev \
-    libayatana-appindicator3-dev \
-    librsvg2-dev \
-    libsoup-3.0-dev \
-    libjavascriptcoregtk-4.1-dev \
     perl \
     cmake \
     golang-go \
@@ -69,22 +67,19 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
 RUN which go && go version || (echo "ERROR: Go compiler not found" && exit 1)
 
 WORKDIR /app
-# Copy only backend sources to keep frontend cache intact on backend-only changes
 COPY src-tauri ./src-tauri
 
 # [FIX] Copy locales for Rust compilation (needed by i18n.rs include_str!)
 COPY src/locales ./src/locales
 
-# Copy frontend dist from builder so Tauri can embed it
-COPY --from=frontend-builder /app/dist ./dist
+# Headless 编译不需要前端 dist，也不需要 tauri.conf.json 的 frontendDist。
 
-# Build the Rust backend in release mode (with BuildKit cache)
 WORKDIR /app/src-tauri
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/app/src-tauri/target \
-    cargo build --release --bin antigravity-tools && \
-    cp target/release/antigravity-tools /tmp/antigravity-tools
+    cargo build --release --no-default-features --features headless --bin antigravity-server && \
+    cp target/release/antigravity-server /tmp/antigravity-server
 
 # --- Final Runtime Stage ---
 FROM debian:bookworm-slim
@@ -100,21 +95,16 @@ RUN if [ "$USE_MIRROR" = "true" ] || ( [ "$USE_MIRROR" = "auto" ] && ! timeout 3
     echo "Using default APT sources..."; \
     fi
 
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y \
+# 运行期依赖仅 tini / ca-certificates / curl(healthcheck)。
+# 二进制 ldd 只依赖 libc/libm/libgcc_s；TLS 走 rustls，SQLite 为 bundled 静态链接。
+RUN apt-get update && apt-get install -y --no-install-recommends \
     tini \
     curl \
-    libssl3 \
-    libsqlite3-0 \
     ca-certificates \
-    libgtk-3-0 \
-    libwebkit2gtk-4.1-0 \
-    libayatana-appindicator3-1 \
-    librsvg2-2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from builder
-COPY --from=backend-builder /tmp/antigravity-tools /app/antigravity-tools
+COPY --from=backend-builder /tmp/antigravity-server /app/antigravity-server
 
 # Copy frontend dist from builder
 COPY --from=frontend-builder /app/dist /app/dist
@@ -131,5 +121,5 @@ EXPOSE 8045
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -f --max-time 3 http://127.0.0.1:8045/health || exit 1
 
-# Run the application in headless mode
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-tools", "--headless"]
+# Run the standalone headless server (no Tauri runtime)
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/antigravity-server"]

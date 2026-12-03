@@ -1,0 +1,141 @@
+name: docker-publish
+
+# 构建并推送 headless 镜像到 GitHub Container Registry (ghcr.io)。
+# 镜像内容：antigravity-server（--features headless），不含 Tauri/GTK/WebKit，
+# 运行阶段仅 tini + curl + ca-certificates。
+
+on:
+  push:
+    branches: [main, fork/headless-decouple]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "额外镜像标签（留空则使用默认规则）"
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # 快速守卫：不编译 Rust，几十秒内拦下依赖污染
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 门控标注检查
+        run: node scripts/gate-desktop-cmds.mjs --check
+      - name: headless 依赖纯净性
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          FORBIDDEN='tauri|gtk|webkit|javascriptcore|libsoup|rsvg|appindicator'
+          HITS=$(cargo tree --no-default-features --features headless | grep -Ei "$FORBIDDEN" | grep -v '^antigravity-tools' || true)
+          if [ -n "$HITS" ]; then
+            echo "::error::headless 依赖树出现桌面栈："; echo "$HITS"; exit 1
+          fi
+          if cargo tree --no-default-features --features headless -i tauri >/dev/null 2>&1; then
+            echo "::error::tauri 仍在 headless 依赖图中"; exit 1
+          fi
+
+  build:
+    needs: guard
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # ghcr.io 要求镜像名全小写，而仓库名 Antigravity-Manager 含大写
+      - name: 规范化镜像名
+        id: norm
+        run: echo "image=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.norm.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
+
+      # GitHub runner 在海外，不需要镜像加速；USE_MIRROR=false 让构建可复现
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          build-args: |
+            USE_MIRROR=false
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+
+  # 启动 + Health API 冒烟测试：直接守护「镜像能跑起来」
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 取首个 tag
+        id: pick
+        run: |
+          TAG=$(echo "${{ needs.build.outputs.image }}" | head -n1)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: 启动并检查 /health
+        run: |
+          set -euo pipefail
+          IMG="${{ steps.pick.outputs.tag }}"
+          docker pull "$IMG"
+          docker run -d --name smoke -p 8045:8045 \
+            -e API_KEY=smoke-key -e ABV_BIND_LOCAL_ONLY=true "$IMG"
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8045/health; then
+              echo "health ok"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::/health 未在 60s 内就绪"
+          docker logs --tail=80 smoke
+          exit 1
+
+      - name: 确认无桌面图形库
+        run: |
+          set -euo pipefail
+          ldd_out=$(docker exec smoke ldd /app/antigravity-server)
+          echo "$ldd_out"
+          if echo "$ldd_out" | grep -Eiq 'gtk|webkit|javascriptcore|gdk|cairo|pango|libsoup|gst|appindicator'; then
+            echo "::error::镜像内二进制链接了桌面图形库，镜像体积已回归"
+            exit 1
+          fi
+
+      - name: 清理
+        if: always()
+        run: docker rm -f smoke || true

@@ -59,5 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    antigravity_tools_lib::run_headless_server(port_override, host_override, disable_web).await
+    antigravity_tools_lib::runtime::server::run(antigravity_tools_lib::runtime::server::HeadlessOptions {
+        port_override,
+        host_override,
+        disable_web,
+    })
+    .await
 }

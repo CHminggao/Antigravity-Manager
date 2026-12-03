@@ -349,8 +349,8 @@ pub fn find_best_candidate(
 
 /// 检查并执行经典款配额耗尽自动热切换
 pub async fn check_and_auto_switch_classic(
-    proxy_state: &crate::commands::proxy::ProxyServiceState,
-    app_handle: Option<&tauri::AppHandle>,
+    proxy_state: &crate::runtime::proxy::state::ProxyServiceState,
+    integration: &crate::modules::integration::SystemManager,
 ) -> Result<Option<String>, String> {
     // 1. 配置检查
     let Ok(cfg) = config::load_app_config() else {
@@ -439,12 +439,7 @@ pub async fn check_and_auto_switch_classic(
     ));
 
     // 7. 执行经典款热切号（走 SystemManager 接入完整热切流程）
-    let integration = match app_handle {
-        Some(h) => crate::modules::integration::SystemManager::Desktop(h.clone()),
-        None => crate::modules::integration::SystemManager::Headless,
-    };
-
-    account::switch_account(&candidate.id, Some("classic"), &integration).await?;
+    account::switch_account(&candidate.id, Some("classic"), integration).await?;
 
     // 8. 记录冷却锁
     {
@@ -458,17 +453,14 @@ pub async fn check_and_auto_switch_classic(
     }
 
     // 9. 界面与系统通知提醒
-    if let Some(handle) = app_handle {
-        use tauri::Emitter;
-        let _ = handle.emit("accounts://switched", ());
-        let _ = crate::modules::tray::update_tray_menus(handle);
+    crate::runtime::events::emit_empty("accounts://switched");
+    integration.update_tray();
 
-        let msg = format!(
-            "经典款当前账号配额低于预设阈值 ({}%)，已自动为您热切换至 {}",
-            threshold, candidate.email
-        );
-        integration.show_notification("Antigravity 经典款自动热切换", &msg);
-    }
+    let msg = format!(
+        "经典款当前账号配额低于预设阈值 ({}%)，已自动为您热切换至 {}",
+        threshold, candidate.email
+    );
+    integration.show_notification("Antigravity 经典款自动热切换", &msg);
 
     Ok(Some(candidate.email))
 }

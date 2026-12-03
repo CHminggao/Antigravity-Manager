@@ -1,4 +1,5 @@
 pub mod account;
+pub mod account_ops;
 pub mod account_service;
 pub mod auto_refresh;
 pub mod auto_switch;
@@ -13,6 +14,7 @@ pub mod http_api;
 pub mod hub_version;
 pub mod i18n;
 pub mod integration;
+#[cfg(feature = "desktop")]
 pub mod lightweight;
 pub mod log_bridge;
 pub mod logger;
@@ -23,14 +25,17 @@ pub mod probe;
 pub mod process;
 pub mod proxy_db;
 pub mod quota;
+pub mod quota_refresh;
 pub mod scheduler;
 pub mod security_db;
 pub mod startup_quiet;
 pub mod startup_refresh;
 pub mod token_stats;
+#[cfg(feature = "desktop")]
 pub mod tray;
 pub mod update_checker;
 pub mod user_token_db;
+pub mod user_token_service;
 pub mod version;
 
 use crate::models;

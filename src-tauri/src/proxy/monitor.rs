@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use tauri::Emitter;
 use tokio::sync::{RwLock, Semaphore};
 
 // Admission happens before spawn_blocking, so queued tasks cannot retain unlimited bodies.
@@ -357,7 +356,6 @@ pub struct ProxyMonitor {
     pub max_logs: usize,
     pub enabled: Arc<AtomicBool>,
     pub capture_health_logs: Arc<AtomicBool>,
-    app_handle: Option<tauri::AppHandle>,
 }
 
 /// 全局监控器弱引用：后台模块（配额刷新、封禁探针等）不在 Axum 请求上下文中，
@@ -393,7 +391,7 @@ pub fn health_log_capture_enabled_by_env() -> bool {
 }
 
 impl ProxyMonitor {
-    pub fn new(max_logs: usize, app_handle: Option<tauri::AppHandle>) -> Self {
+    pub fn new(max_logs: usize) -> Self {
         // Initialize DB
         if let Err(e) = crate::modules::proxy_db::init_db() {
             tracing::error!("Failed to initialize proxy DB: {}", e);
@@ -498,7 +496,6 @@ impl ProxyMonitor {
             max_logs,
             enabled: Arc::new(AtomicBool::new(false)), // Default to disabled
             capture_health_logs: Arc::new(AtomicBool::new(false)), // Default to false
-            app_handle,
         }
     }
 
@@ -510,7 +507,6 @@ impl ProxyMonitor {
             max_logs,
             enabled: Arc::new(AtomicBool::new(false)),
             capture_health_logs: Arc::new(AtomicBool::new(false)),
-            app_handle: None,
         }
     }
 
@@ -582,9 +578,8 @@ impl ProxyMonitor {
             logs.push_front(summary.clone());
         }
 
-        if let Some(app) = &self.app_handle {
-            let _ = app.emit("proxy://request", &summary);
-        }
+        // 前端实时日志（Headless 下由事件抽象层静默丢弃）
+        crate::runtime::events::emit("proxy://request", &summary);
 
         let Ok(permit) = LOG_WRITERS.try_acquire() else {
             // 日志写盘繁忙时会被丢弃：这直接解释了“后台查不到这次请求”。

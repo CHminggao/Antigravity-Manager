@@ -108,11 +108,8 @@ fn pick_model_for_group(
 }
 
 /// Start smart weekly scheduler
-pub fn start_scheduler(
-    app_handle: Option<tauri::AppHandle>,
-    proxy_state: crate::commands::proxy::ProxyServiceState,
-) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_scheduler(proxy_state: crate::runtime::proxy::state::ProxyServiceState) {
+    tokio::spawn(async move {
         logger::log_info(
             "[Scheduler] Weekly Reset Warmup Scheduler started. Monitoring 7-day quota windows...",
         );
@@ -274,7 +271,6 @@ pub fn start_scheduler(
                     tasks_to_run.len()
                 ));
 
-                let handle_for_warmup = app_handle.clone();
                 let state_for_warmup = proxy_state.clone();
 
                 tokio::spawn(async move {
@@ -308,9 +304,9 @@ pub fn start_scheduler(
 
                     // Refresh UI
                     tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                    let _ = crate::commands::refresh_all_quotas_internal(
+                    let _ = crate::modules::quota_refresh::refresh_all_quotas_internal(
                         &state_for_warmup,
-                        handle_for_warmup,
+                        &crate::modules::integration::SystemManager::Headless,
                     )
                     .await;
                 });

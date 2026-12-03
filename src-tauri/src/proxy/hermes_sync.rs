@@ -908,7 +908,7 @@ pub fn read_hermes_config_content() -> Result<String, String> {
     redact_sensitive_source(&read_hermes_source(&path)?)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_hermes_sync_status(proxy_url: Option<String>) -> Result<HermesStatus, String> {
     // CLI startup can be slow or hang; never block configuration operations on it.
     let (installed, version) = check_hermes_installed().await;
@@ -932,7 +932,7 @@ pub async fn get_hermes_sync_status(proxy_url: Option<String>) -> Result<HermesS
     .unwrap_or_else(|_| Err("Failed to execute check".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_hermes_sync(
     proxy_url: String,
     api_key: String,
@@ -955,21 +955,21 @@ pub async fn execute_hermes_sync(
     .unwrap_or_else(|_| Err("Failed to execute sync".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_hermes_restore() -> Result<(), String> {
     tokio::task::spawn_blocking(restore_hermes_config)
         .await
         .unwrap_or_else(|_| Err("Failed to execute restore".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn execute_hermes_clear() -> Result<(), String> {
     tokio::task::spawn_blocking(clear_hermes_config)
         .await
         .unwrap_or_else(|_| Err("Failed to execute clear".to_string()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_hermes_config_content() -> Result<String, String> {
     tokio::task::spawn_blocking(read_hermes_config_content)
         .await

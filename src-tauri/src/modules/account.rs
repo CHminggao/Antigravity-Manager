@@ -6503,13 +6503,11 @@ pub fn parse_import_entries_from_str(content: &str) -> Vec<crate::models::Import
 /// 4. 全部批次完成时，仅获取一次锁，执行单次原子写盘合并 accounts.json，写盘 I/O 减少 99.8%；
 /// 5. 过程中通过 app.emit 向前端流式下发 accounts://import-progress 进度事件，杜绝前端 DOM 列表重绘。
 pub async fn batch_import_accounts_logic(
-    app: Option<&tauri::AppHandle>,
     entries: Vec<crate::models::ImportAccountEntry>,
 ) -> Result<crate::models::BatchImportResult, String> {
     use futures::stream::{self, StreamExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use tauri::Emitter;
     use tokio::sync::Mutex;
 
     let total = entries.len();
@@ -6559,7 +6557,6 @@ pub async fn batch_import_accounts_logic(
             let success_counter = success_counter.clone();
             let failed_counter = failed_counter.clone();
             let errors_list = errors_list.clone();
-            let app_handle = app.cloned();
 
             async move {
                 let rt = entry.refresh_token.trim().to_string();
@@ -6734,19 +6731,17 @@ pub async fn batch_import_accounts_logic(
                     }
                 };
 
-                // 流式下发进度事件至前端（若在桌面环境下）
-                if let Some(ref handle) = app_handle {
-                    let _ = handle.emit(
-                        "accounts://import-progress",
-                        crate::models::BatchImportProgress {
-                            current: current_processed,
-                            total,
-                            success: success_counter.load(Ordering::Relaxed),
-                            failed: failed_counter.load(Ordering::Relaxed),
-                            current_email,
-                        },
-                    );
-                }
+                // 流式下发进度事件至前端（Headless 下由事件抽象层静默丢弃）
+                crate::runtime::events::emit(
+                    "accounts://import-progress",
+                    crate::models::BatchImportProgress {
+                        current: current_processed,
+                        total,
+                        success: success_counter.load(Ordering::Relaxed),
+                        failed: failed_counter.load(Ordering::Relaxed),
+                        current_email,
+                    },
+                );
 
                 res
             }
